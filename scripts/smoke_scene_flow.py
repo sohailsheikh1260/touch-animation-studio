@@ -100,4 +100,21 @@ assert starts == expected, (starts, expected)
 assert "Imported scene" in editor.status_label.text()
 # Project A's own timeline is untouched (the second import added one copy).
 assert len(database.list_clips(project["id"])) == expected_flow_count
+
+# --- Tools tab zoom: Start / End zoom for the selected clip ------------
+editor.left_sidebar.tools_tab._on_zoom_spin_changed("start", 150)
+editor.left_sidebar.tools_tab._on_zoom_spin_changed("end", 75)
+editor.left_sidebar.tools_tab._on_zoom_commit()
+zoom_clip = editor._selected_scene_clip()
+assert zoom_clip is not None
+assert abs(zoom_clip.zoom_start - 1.5) < 1e-9, zoom_clip.zoom_start
+assert abs(zoom_clip.zoom_end - 0.75) < 1e-9, zoom_clip.zoom_end
+# Interpolated zoom across the clip (start 150% -> end 75%).
+editor._on_seek(zoom_clip.start + zoom_clip.duration * 0.5)
+mid_zoom = editor._scene_zoom_at(editor.timeline.playhead)
+expected_mid = zoom_clip.zoom_start + (
+    zoom_clip.zoom_end - zoom_clip.zoom_start
+) * editor._clip_progress_at(zoom_clip, editor.timeline.playhead)
+print("zoom at clip middle:", mid_zoom, "expected:", expected_mid)
+assert abs(mid_zoom - expected_mid) < 1e-9
 print("ALL OK")

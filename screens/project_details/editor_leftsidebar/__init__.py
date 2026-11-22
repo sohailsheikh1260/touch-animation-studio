@@ -242,6 +242,13 @@ class EditorLeftSidebar(QFrame):
         self.effect_tab.on_zoom_commit = (
             lambda: self._dispatch("on_zoom_commit")
         )
+        # Tools tab zoom spins: same Start/End zoom values as the Effect tab.
+        self.tools_tab.on_zoom_changed = (
+            lambda point_key, value: self._dispatch("on_zoom_changed", point_key, value)
+        )
+        self.tools_tab.on_zoom_commit = (
+            lambda: self._dispatch("on_zoom_commit")
+        )
         self.effect_tab.on_nudge = (
             lambda direction: self._dispatch("on_nudge", direction)
         )
@@ -368,3 +375,4 @@ class EditorLeftSidebar(QFrame):
     def set_clip_zoom(self, start_pct: int, end_pct: int) -> None:
         """Reflect the selected clip's frame zoom (no callbacks)."""
         self.effect_tab.set_clip_zoom(start_pct, end_pct)
+        self.tools_tab.set_clip_zoom(start_pct, end_pct)

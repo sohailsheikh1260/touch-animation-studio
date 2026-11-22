@@ -46,8 +46,11 @@ class ToolsTab(ListTab):
         self.on_speed_changed = None     # callable(value: float)
         self.on_speed_commit = None      # callable()
         self.on_nudge = None             # callable(direction: str)
+        self.on_zoom_changed = None      # callable(point_key: str, value: int)
+        self.on_zoom_commit = None       # callable()
 
         self._pos_spins: dict[str, QSpinBox] = {}
+        self._zoom_spins: dict[str, QSpinBox] = {}
         self.flip_h_btn: QPushButton
         self.flip_v_btn: QPushButton
 
@@ -56,6 +59,7 @@ class ToolsTab(ListTab):
         self._build_scale_tool()
         self._build_positions_tool()
         self._build_flip_tool()
+        self._build_zoom_tool()
 
     # ------------------------------------------------------------- builders
     def _build_scene_tool(self) -> None:
@@ -373,6 +377,55 @@ class ToolsTab(ListTab):
         self.list.addItem(flip_item)
         self.list.setItemWidget(flip_item, flip_widget)
 
+    def _build_zoom_tool(self) -> None:
+        """Frame zoom for Start / End of the selected character or background."""
+        zoom_item = QListWidgetItem()
+        zoom_item.setSizeHint(QSize(0, 122))
+        zoom_widget = QWidget()
+        zoom_widget.setStyleSheet("background: transparent;")
+        zoom_col = QVBoxLayout(zoom_widget)
+        zoom_col.setContentsMargins(8, 6, 8, 6)
+        zoom_col.setSpacing(6)
+
+        zoom_caption = QLabel("🚀 Zoom (Start / End)")
+        zoom_caption.setStyleSheet(
+            f"color: {TEXT}; font-size: 12px; {PANEL_LABEL_STYLE}"
+        )
+        zoom_col.addWidget(zoom_caption)
+
+        for label_text, point_key in (
+            ("Zoom Start:", "start"),
+            ("Zoom End:", "end"),
+        ):
+            row_w = QWidget()
+            row = QHBoxLayout(row_w)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+
+            label = QLabel(label_text)
+            label.setStyleSheet(
+                f"background: transparent; color: {TEXT}; font-size: 12px;"
+                f" {PANEL_LABEL_STYLE}"
+            )
+            spin = QSpinBox()
+            spin.setRange(50, 300)
+            spin.setSuffix("%")
+            spin.setValue(100)
+            spin.setToolTip("Whole-frame zoom (percent) at this point of the clip")
+            spin.valueChanged.connect(
+                lambda v, k=point_key: self._on_zoom_spin_changed(k, v)
+            )
+            spin.editingFinished.connect(self._on_zoom_commit)
+
+            row.addWidget(label)
+            row.addWidget(spin, 1)
+            zoom_col.addWidget(row_w)
+            self._zoom_spins[point_key] = spin
+
+        zoom_col.addStretch()
+        self.list.addItem(zoom_item)
+        self.list.setItemWidget(zoom_item, zoom_widget)
+
     # ------------------------------------------------------------- actions
     def scene_range(self) -> tuple[str, float, float]:
         """(name, start, end) currently typed into the Save Scene form."""
@@ -396,6 +449,26 @@ class ToolsTab(ListTab):
         callback = getattr(self, "on_save_scene", None)
         if callable(callback):
             callback(*self.scene_range())
+
+    def _on_zoom_spin_changed(self, point_key: str, value: int) -> None:
+        """Tools tab zoom spins: store Start/End zoom on the selected clip."""
+        callback = getattr(self, "on_zoom_changed", None)
+        if callable(callback):
+            callback(point_key, value)
+
+    def _on_zoom_commit(self) -> None:
+        callback = getattr(self, "on_zoom_commit", None)
+        if callable(callback):
+            callback()
+
+    def set_clip_zoom(self, start_pct: int, end_pct: int) -> None:
+        """Reflect the selected clip's Start/End zoom (no callbacks)."""
+        values = {"start": start_pct, "end": end_pct}
+        for key, spin in self._zoom_spins.items():
+            spin.blockSignals(True)
+            pct = max(spin.minimum(), min(spin.maximum(), values[key]))
+            spin.setValue(pct)
+            spin.blockSignals(False)
 
     def _on_add_text_clicked(self) -> None:
         text = self.text_input.text().strip()
