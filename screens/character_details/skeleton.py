@@ -455,6 +455,9 @@ class SkeletonPage(QWidget):
                 dropdown.addItems(["— None —"] + BODY_PARTS)
                 dropdown.setToolTip("Choose the body part for this image")
                 dropdown.setStyleSheet(COMBO_STYLE)
+                # Disable the Character Part dropdown whenever Lock is
+                # enabled (and re-enable it when Lock is turned off).
+                dropdown.setEnabled(not self._image_effective_locked(record))
                 if part:
                     idx = dropdown.findText(part)
                     if idx >= 0:
