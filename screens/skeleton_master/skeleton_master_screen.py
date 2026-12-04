@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 import database
 from screens.skeleton_master.skeleton_details import SkeletonDetailsPage
-from screens.theme import BG, CARD_BG, MUTED, TEXT
+from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🦴"
 NAME = "Skeleton Master"
@@ -145,11 +145,18 @@ class SkeletonMasterScreen(QWidget):
         create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload skeletons from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
         top_bar.addWidget(self.title)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(create_btn)
         root.addLayout(top_bar)
 

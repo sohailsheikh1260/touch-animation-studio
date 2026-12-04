@@ -8,6 +8,7 @@ clicking an existing box opens the drawer in edit mode.
 from PySide6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, Qt, QPoint
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
 
 import database
 from screens.background import image_store
-from screens.theme import BG, CARD_BG, MUTED, TEXT
+from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🌄"
 NAME = "Background"
@@ -110,12 +111,42 @@ class BackgroundScreen(QWidget):
         create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload backgrounds from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
         top_bar.addWidget(self.title)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(create_btn)
+
+        # Delete All button
+        delete_all_btn = QPushButton("🗑  Delete All")
+        delete_all_btn.setCursor(Qt.PointingHandCursor)
+        delete_all_btn.setStyleSheet(
+            "QPushButton { background-color: #7f1d1d; color: #e2e8f0;"
+            "  border: none; border-radius: 8px; padding: 8px 16px; font-size: 14px; }"
+            "QPushButton:hover { background-color: #991b1b; }"
+        )
+        delete_all_btn.clicked.connect(self._confirm_delete_all)
+        top_bar.addWidget(delete_all_btn)
+
+        # Export button
+        export_btn = QPushButton("📤  Export Backgrounds")
+        export_btn.setCursor(Qt.PointingHandCursor)
+        export_btn.setStyleSheet(
+            "QPushButton { background-color: #0d9488; color: #e2e8f0;"
+            "  border: none; border-radius: 8px; padding: 8px 16px; font-size: 14px; }"
+            "QPushButton:hover { background-color: #14b8a6; }"
+        )
+        export_btn.clicked.connect(self._export_backgrounds)
+        top_bar.addWidget(export_btn)
+
         root.addLayout(top_bar)
 
         self.status_label = QLabel("")
@@ -188,6 +219,36 @@ class BackgroundScreen(QWidget):
         layout.addWidget(name_hint)
         layout.addWidget(self.drawer_name)
 
+        # Description
+        desc_hint = QLabel("Description (optional)")
+        desc_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_description = QLineEdit()
+        self.drawer_description.setPlaceholderText("e.g. Evening cityscape with lights")
+        self.drawer_description.setStyleSheet(INPUT_STYLE)
+        self.drawer_description.returnPressed.connect(self._on_save)
+        layout.addWidget(desc_hint)
+        layout.addWidget(self.drawer_description)
+
+        # Tags (comma-separated)
+        tags_hint = QLabel("Tags (comma-separated)")
+        tags_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_tags = QLineEdit()
+        self.drawer_tags.setPlaceholderText("e.g. city, sunset, urban, evening, atmosphere")
+        self.drawer_tags.setStyleSheet(INPUT_STYLE)
+        self.drawer_tags.returnPressed.connect(self._on_save)
+        layout.addWidget(tags_hint)
+        layout.addWidget(self.drawer_tags)
+
+        # Category dropdown
+        category_hint = QLabel("Category")
+        category_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_category = QComboBox()
+        self.drawer_category.setStyleSheet(INPUT_STYLE)
+        self.drawer_category.setEditable(True)
+        self.drawer_category.addItems(["", "indoor", "outdoor", "city", "nature", "space", "fantasy", "sci-fi", "abstract", "other"])
+        layout.addWidget(category_hint)
+        layout.addWidget(self.drawer_category)
+
         image_hint = QLabel("Background image")
         image_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
         self.drawer_preview = QLabel("No image chosen")
@@ -224,6 +285,9 @@ class BackgroundScreen(QWidget):
         if background_id is None:
             self.drawer_title.setText("Create Background")
             self.drawer_name.clear()
+            self.drawer_description.clear()
+            self.drawer_tags.clear()
+            self.drawer_category.setCurrentIndex(0)
             self._update_drawer_preview(None)
             self.delete_btn.hide()
         else:
@@ -232,6 +296,10 @@ class BackgroundScreen(QWidget):
                 return
             self.drawer_title.setText("Edit Background")
             self.drawer_name.setText(background["name"])
+            self.drawer_description.setText(background["description"] or "")
+            self.drawer_tags.setText(background["tags"] or "")
+            category_idx = self.drawer_category.findText(background["category"] or "")
+            self.drawer_category.setCurrentIndex(category_idx if category_idx >= 0 else 0)
             self._update_drawer_preview(background["image_path"] or None)
             self.delete_btn.show()
 
@@ -313,6 +381,10 @@ class BackgroundScreen(QWidget):
             QMessageBox.warning(self, "Missing name", "Enter the background name.")
             return
 
+        description = self.drawer_description.text().strip()
+        tags = self.drawer_tags.text().strip()
+        category = self.drawer_category.currentText().strip()
+
         try:
             stored = image_store.save_image(self._pending_image) if self._pending_image else None
         except ValueError as exc:
@@ -321,15 +393,19 @@ class BackgroundScreen(QWidget):
 
         try:
             if self._editing_id is None:
-                background = database.create_background(name, stored or "")
+                background = database.create_background(name, stored or "", description, tags, category)
                 message = f"Created '{background['name']}'."
             else:
                 old = database.get_background(self._editing_id)
                 database.rename_background(self._editing_id, name)
+                database.update_background_description(self._editing_id, description)
+                database.update_background_tags(self._editing_id, tags)
+                database.update_background_category(self._editing_id, category)
                 if stored:
                     database.update_background_image(self._editing_id, stored)
                     image_store.delete_image(old["image_path"])
                 message = f"Saved '{name}'."
+            new_id = background["id"] if self._editing_id is None else self._editing_id
         except ValueError as exc:
             if stored:
                 image_store.delete_image(stored)
@@ -365,6 +441,82 @@ class BackgroundScreen(QWidget):
         if close_drawer:
             self.close_drawer()
         self.status_label.setText(f"Deleted '{background['name']}'.")
+
+    def _confirm_delete_all(self) -> None:
+        """Delete all backgrounds with confirmation."""
+        backgrounds = database.list_backgrounds()
+        if not backgrounds:
+            self.status_label.setText("No backgrounds to delete.")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete ALL backgrounds",
+            f"Delete ALL {len(backgrounds)} backgrounds?\n\n"
+            "This also deletes all image files.\n"
+            "This cannot be undone!",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        # Delete all
+        for background in backgrounds:
+            database.delete_background(background["id"])
+            image_store.delete_image(background["image_path"])
+        self.refresh()
+        self.status_label.setText(f"Deleted ALL {len(backgrounds)} backgrounds.")
+
+    def _export_backgrounds(self) -> None:
+        """Export all backgrounds to a .md file in Toon format (JSON)."""
+        backgrounds = database.list_backgrounds()
+        if not backgrounds:
+            self.status_label.setText("No backgrounds to export.")
+            return
+
+        # Build export data in Toon format
+        export_data = {
+            "version": "1.0",
+            "type": "backgrounds",
+            "exported_at": __import__('datetime').datetime.now().isoformat(),
+            "backgrounds": []
+        }
+
+        for bg in backgrounds:
+            bg_data = {
+                "id": bg["id"],
+                "name": bg["name"],
+                "description": bg["description"] or "",
+                "tags": bg["tags"] or "",
+                "category": bg["category"] or "other",
+                "image_path": bg["image_path"] or "",
+            }
+            export_data["backgrounds"].append(bg_data)
+
+        # Convert to JSON string (Toon format)
+        import json
+        json_str = json.dumps(export_data, indent=2, ensure_ascii=False)
+
+        # Wrap in markdown code block
+        md_content = f"# Background Export\n\n**Exported:** {export_data['exported_at']}\n**Count:** {len(backgrounds)}\n\n---\n\n```json\n{json_str}\n```"
+
+        # Save to file
+        from PySide6.QtWidgets import QFileDialog
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Backgrounds",
+            f"backgrounds_export_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.md",
+            "Markdown Files (*.md);;All Files (*)"
+        )
+        
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(md_content)
+                self.status_label.setText(f"✅ Exported {len(backgrounds)} backgrounds to {file_path}")
+                QMessageBox.information(self, "Export Successful", f"Exported {len(backgrounds)} backgrounds to:\n{file_path}")
+            except Exception as e:
+                self.status_label.setText(f"Export failed: {e}")
+                QMessageBox.warning(self, "Export Failed", str(e))
 
     # ------------------------------------------------------------ Grid list
     def refresh(self) -> None:
@@ -422,9 +574,19 @@ class BackgroundScreen(QWidget):
         inner.addWidget(image_label)
         inner.addWidget(name_label)
 
+        edit_btn = QPushButton("✏️")
+        edit_btn.setCursor(Qt.PointingHandCursor)
+        edit_btn.setToolTip(f"Edit '{background['name']}'")
+        edit_btn.setStyleSheet(
+            "QPushButton { background-color: transparent; color: #38bdf8; "
+            "border: none; padding: 4px; font-size: 13px; }"
+            "QPushButton:hover { color: #0ea5e9; }"
+        )
+        edit_btn.clicked.connect(lambda _, bid=background["id"]: self.open_drawer(bid))
+
         delete_btn = QPushButton("🗑")
         delete_btn.setCursor(Qt.PointingHandCursor)
-        delete_btn.setToolTip(f"Delete background '{background['name']}'")
+        delete_btn.setToolTip(f"Delete '{background['name']}'")
         delete_btn.setStyleSheet(
             "QPushButton { background-color: transparent; color: #f87171; "
             "border: none; padding: 4px; font-size: 13px; }"
@@ -437,6 +599,7 @@ class BackgroundScreen(QWidget):
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 8, 0, 0)
         bottom.addStretch()
+        bottom.addWidget(edit_btn)
         bottom.addWidget(delete_btn)
         inner.addLayout(bottom)
 

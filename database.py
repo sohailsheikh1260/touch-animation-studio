@@ -135,6 +135,32 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS scripts (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                project_id  INTEGER,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE SET NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS script_scenes (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                script_id   INTEGER NOT NULL,
+                name        TEXT NOT NULL,
+                data        TEXT NOT NULL DEFAULT '{}',
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL,
+                UNIQUE (script_id, name),
+                FOREIGN KEY (script_id) REFERENCES scripts (id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS marker_parts (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 marker_id    INTEGER NOT NULL,
@@ -604,6 +630,62 @@ def _migrate() -> None:
                 " FROM scenes_legacy"
             )
             conn.execute("DROP TABLE scenes_legacy")
+
+        # script_scenes: each scene now carries its own JSON payload. Older
+        # databases predate the column, so add it in place.
+        script_scene_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(script_scenes)").fetchall()
+        ]
+        if script_scene_cols and "data" not in script_scene_cols:
+            conn.execute(
+                "ALTER TABLE script_scenes ADD COLUMN data TEXT NOT NULL DEFAULT '{}'"
+            )
+
+        # scripts: link each script to one project so its scenes can mirror
+        # that project's timeline. Existing scripts stay unlinked.
+        script_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(scripts)").fetchall()
+        ]
+        if script_cols and "project_id" not in script_cols:
+            conn.execute("ALTER TABLE scripts ADD COLUMN project_id INTEGER")
+
+        # characters: add description, tags, category, gender columns
+        char_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(characters)").fetchall()
+        ]
+        if char_cols and "description" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+            )
+        if char_cols and "tags" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN tags TEXT NOT NULL DEFAULT ''"
+            )
+        if char_cols and "category" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN category TEXT NOT NULL DEFAULT ''"
+            )
+        if char_cols and "gender" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN gender TEXT NOT NULL DEFAULT ''"
+            )
+
+        # backgrounds: add description, tags, category columns
+        bg_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(backgrounds)").fetchall()
+        ]
+        if bg_cols and "description" not in bg_cols:
+            conn.execute(
+                "ALTER TABLE backgrounds ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+            )
+        if bg_cols and "tags" not in bg_cols:
+            conn.execute(
+                "ALTER TABLE backgrounds ADD COLUMN tags TEXT NOT NULL DEFAULT ''"
+            )
+        if bg_cols and "category" not in bg_cols:
+            conn.execute(
+                "ALTER TABLE backgrounds ADD COLUMN category TEXT NOT NULL DEFAULT ''"
+            )
         conn.commit()
 
 
@@ -697,6 +779,11 @@ def delete_project(project_id: int) -> list[sqlite3.Row]:
         conn.execute(
             "DELETE FROM audios WHERE project_id = ? AND scope = 'project'",
             (project_id,),
+        )
+        # Unlink scripts from this project before deleting it (FK ON DELETE SET NULL)
+        conn.execute(
+            "UPDATE scripts SET project_id = NULL, updated_at = ? WHERE project_id = ?",
+            (_now(), project_id),
         )
         conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         conn.commit()
@@ -937,6 +1024,10 @@ def create_character(
     skeleton_id: int | None = None,
     character_type: str = "human",
     mask_id: int | None = None,
+    description: str = "",
+    tags: str = "",
+    category: str = "",
+    gender: str = "",
 ) -> sqlite3.Row:
     """Create a character. Raises ValueError if the name is taken/empty."""
     name = name.strip()
@@ -948,9 +1039,9 @@ def create_character(
         try:
             cur = conn.execute(
                 "INSERT INTO characters"
-                " (name, image_path, skeleton_id, character_type, mask_id, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name, image_path, skeleton_id, character_type, mask_id, now, now),
+                " (name, image_path, skeleton_id, character_type, mask_id, description, tags, category, gender, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, image_path, skeleton_id, character_type, mask_id, description.strip(), tags.strip(), category.strip(), gender.strip(), now, now),
             )
             _assign_character_mask(conn, cur.lastrowid, mask_id)
             conn.commit()
@@ -1002,6 +1093,42 @@ def rename_character(character_id: int, new_name: str) -> None:
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"A character named '{new_name}' already exists.") from exc
+
+
+def update_character_description(character_id: int, description: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE characters SET description = ?, updated_at = ? WHERE id = ?",
+            (description.strip(), _now(), character_id),
+        )
+        conn.commit()
+
+
+def update_character_tags(character_id: int, tags: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE characters SET tags = ?, updated_at = ? WHERE id = ?",
+            (tags.strip(), _now(), character_id),
+        )
+        conn.commit()
+
+
+def update_character_category(character_id: int, category: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE characters SET category = ?, updated_at = ? WHERE id = ?",
+            (category.strip(), _now(), character_id),
+        )
+        conn.commit()
+
+
+def update_character_gender(character_id: int, gender: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE characters SET gender = ?, updated_at = ? WHERE id = ?",
+            (gender.strip(), _now(), character_id),
+        )
+        conn.commit()
 
 
 def update_character_image(character_id: int, image_path: str) -> None:
@@ -1860,7 +1987,7 @@ def count_character_ik_animations(character_id: int | None = None) -> int:
 # ---------------------------------------------------------------------------
 # Backgrounds CRUD
 # ---------------------------------------------------------------------------
-def create_background(name: str, image_path: str = "") -> sqlite3.Row:
+def create_background(name: str, image_path: str = "", description: str = "", tags: str = "", category: str = "") -> sqlite3.Row:
     """Create a background. Raises ValueError if the name is taken/empty."""
     name = name.strip()
     if not name:
@@ -1869,9 +1996,9 @@ def create_background(name: str, image_path: str = "") -> sqlite3.Row:
     with closing(get_connection()) as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO backgrounds (name, image_path, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?)",
-                (name, image_path, now, now),
+                "INSERT INTO backgrounds (name, image_path, description, tags, category, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, image_path, description.strip(), tags.strip(), category.strip(), now, now),
             )
             conn.commit()
         except sqlite3.IntegrityError as exc:
@@ -1906,6 +2033,33 @@ def rename_background(background_id: int, new_name: str) -> None:
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"A background named '{new_name}' already exists.") from exc
+
+
+def update_background_description(background_id: int, description: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE backgrounds SET description = ?, updated_at = ? WHERE id = ?",
+            (description.strip(), _now(), background_id),
+        )
+        conn.commit()
+
+
+def update_background_tags(background_id: int, tags: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE backgrounds SET tags = ?, updated_at = ? WHERE id = ?",
+            (tags.strip(), _now(), background_id),
+        )
+        conn.commit()
+
+
+def update_background_category(background_id: int, category: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE backgrounds SET category = ?, updated_at = ? WHERE id = ?",
+            (category.strip(), _now(), background_id),
+        )
+        conn.commit()
 
 
 def update_background_image(background_id: int, image_path: str) -> None:
@@ -2278,6 +2432,283 @@ def delete_marker(marker_id: int) -> sqlite3.Row:
 def count_markers() -> int:
     with closing(get_connection()) as conn:
         row = conn.execute("SELECT COUNT(*) AS n FROM markers").fetchone()
+        return row["n"]
+
+
+# ---------------------------------------------------------------------------
+# Scripts CRUD (name + optional linked project)
+# ---------------------------------------------------------------------------
+
+# Distinguish "leave the link alone" from "explicitly clear the link" when
+# editing a script.
+_SCRIPT_LINK_UNSET = object()
+
+
+def _clean_project_id(project_id) -> int | None:
+    if project_id is None or project_id == "":
+        return None
+    try:
+        value = int(project_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid project for this script.") from exc
+    if get_project(value) is None:
+        raise ValueError("Selected project no longer exists.")
+    return value
+
+
+def create_script(name: str, project_id=None) -> sqlite3.Row:
+    """Create a script. Raises ValueError if the name is taken/empty."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Script name cannot be empty.")
+    linked_project = _clean_project_id(project_id)
+    now = _now()
+    with closing(get_connection()) as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO scripts (name, project_id, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?)",
+                (name, linked_project, now, now),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"A script named '{name}' already exists.") from exc
+        return get_script(cur.lastrowid)
+
+
+def get_script(script_id: int) -> sqlite3.Row:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM scripts WHERE id = ?", (script_id,)
+        ).fetchone()
+
+
+def list_scripts() -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM scripts ORDER BY updated_at DESC"
+        ).fetchall()
+
+
+def list_scripts_for_project(project_id: int) -> list[sqlite3.Row]:
+    """Scripts linked to one project (for timeline -> script sync)."""
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM scripts WHERE project_id = ? ORDER BY id",
+            (int(project_id),),
+        ).fetchall()
+
+
+def update_script(script_id: int, name: str, project_id=_SCRIPT_LINK_UNSET) -> None:
+    """Update a script's name and (when provided) its linked project."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Script name cannot be empty.")
+    fields = ["name = ?", "updated_at = ?"]
+    values: list = [name, _now()]
+    if project_id is not _SCRIPT_LINK_UNSET:
+        fields.insert(1, "project_id = ?")
+        values.insert(1, _clean_project_id(project_id))
+    values.append(script_id)
+    with closing(get_connection()) as conn:
+        try:
+            conn.execute(
+                f"UPDATE scripts SET {', '.join(fields)} WHERE id = ?",
+                values,
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"A script named '{name}' already exists.") from exc
+
+
+def delete_script(script_id: int) -> sqlite3.Row:
+    """Delete a script row (and its scenes) and return it."""
+    row = get_script(script_id)
+    if row is None:
+        return None
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM script_scenes WHERE script_id = ?", (int(script_id),)
+        )
+        conn.execute("DELETE FROM scripts WHERE id = ?", (script_id,))
+        conn.commit()
+    return row
+
+
+def count_scripts() -> int:
+    with closing(get_connection()) as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM scripts").fetchone()
+        return row["n"]
+
+
+# ---------------------------------------------------------------------------
+# Script scenes CRUD (also shown as "Since" under Script Details)
+#
+# Each scene stores its own JSON payload:
+#   {
+#     "name": "", "description": "", "start": 0, "end": 0,
+#     "character": [], "backgoundId": []
+#   }
+# ---------------------------------------------------------------------------
+
+SCRIPT_SCENE_DEFAULT = {
+    "name": "",
+    "description": "",
+    "start": 0,
+    "end": 0,
+    "character": [],
+    "backgoundId": [],
+}
+
+
+def _scene_default_data(name: str = "") -> dict:
+    """Fresh scene JSON with every expected key present."""
+    data = _json.loads(_json.dumps(SCRIPT_SCENE_DEFAULT))
+    data["name"] = name
+    return data
+
+
+def _normalize_scene_data(data: dict, name: str = "") -> dict:
+    """Validate a scene payload and fill any missing keys with defaults."""
+    if not isinstance(data, dict):
+        raise ValueError("Scene JSON must be an object.")
+    merged = dict(data)
+    for key, value in _scene_default_data(name).items():
+        merged.setdefault(key, value)
+    if name:
+        merged["name"] = name
+    if not isinstance(merged.get("character"), list):
+        raise ValueError("Scene JSON 'character' must be a list.")
+    if not isinstance(merged.get("backgoundId"), list):
+        raise ValueError("Scene JSON 'backgoundId' must be a list.")
+    return merged
+
+
+def script_scene_data(scene: sqlite3.Row) -> dict:
+    """Decode a scene row's JSON payload (fresh defaults when unusable)."""
+    try:
+        data = _json.loads(scene["data"] or "{}")
+    except (ValueError, TypeError):
+        return _scene_default_data(scene["name"])
+    if not isinstance(data, dict):
+        return _scene_default_data(scene["name"])
+    try:
+        return _normalize_scene_data(data, scene["name"])
+    except ValueError:
+        return _scene_default_data(scene["name"])
+
+
+def create_script_scene(
+    script_id: int, name: str, data: dict | None = None
+) -> sqlite3.Row:
+    """Add a scene to a script. Raises ValueError if the name is taken/empty."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Scene name cannot be empty.")
+    payload = _normalize_scene_data(data, name) if data is not None else _scene_default_data(name)
+    now = _now()
+    with closing(get_connection()) as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO script_scenes"
+                " (script_id, name, data, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    int(script_id),
+                    name,
+                    _json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                f"A scene named '{name}' already exists in this script."
+            ) from exc
+        return get_script_scene(cur.lastrowid)
+
+
+def get_script_scene(scene_id: int) -> sqlite3.Row:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM script_scenes WHERE id = ?", (int(scene_id),)
+        ).fetchone()
+
+
+def list_script_scenes(script_id: int) -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM script_scenes WHERE script_id = ? ORDER BY id ASC",
+            (int(script_id),),
+        ).fetchall()
+
+
+def update_script_scene(
+    scene_id: int, name: str, data: dict | None = None
+) -> None:
+    """Rename a scene and/or replace its JSON payload."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Scene name cannot be empty.")
+    current = get_script_scene(scene_id)
+    if current is None:
+        raise ValueError("Scene no longer exists.")
+    if data is None:
+        payload = script_scene_data(current)
+        payload["name"] = name
+    else:
+        payload = _normalize_scene_data(data, name)
+    with closing(get_connection()) as conn:
+        try:
+            conn.execute(
+                "UPDATE script_scenes SET name = ?, data = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    name,
+                    _json.dumps(payload, ensure_ascii=False),
+                    _now(),
+                    int(scene_id),
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                f"A scene named '{name}' already exists in this script."
+            ) from exc
+
+
+def update_script_scene_data(scene_id: int, data: dict) -> None:
+    """Replace only a scene's JSON payload (its name stays unchanged)."""
+    current = get_script_scene(scene_id)
+    if current is None:
+        raise ValueError("Scene no longer exists.")
+    payload = _normalize_scene_data(data, current["name"])
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE script_scenes SET data = ?, updated_at = ? WHERE id = ?",
+            (_json.dumps(payload, ensure_ascii=False), _now(), int(scene_id)),
+        )
+        conn.commit()
+
+
+def delete_script_scene(scene_id: int) -> sqlite3.Row:
+    """Delete a scene row and return it."""
+    row = get_script_scene(scene_id)
+    if row is None:
+        return None
+    with closing(get_connection()) as conn:
+        conn.execute("DELETE FROM script_scenes WHERE id = ?", (int(scene_id),))
+        conn.commit()
+    return row
+
+
+def count_script_scenes(script_id: int) -> int:
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM script_scenes WHERE script_id = ?",
+            (int(script_id),),
+        ).fetchone()
         return row["n"]
 
 

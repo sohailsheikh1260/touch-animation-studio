@@ -842,7 +842,7 @@ class AnimationPage(QWidget):
         """Find two-bone IK chains (arms/legs) and one-bone chains (head)."""
         self._chains = []
         self._chain_ends = {}
-        keywords = ("wrist", "hand", "palm", "ankle", "foot", "toe", "head", "neck")
+        keywords = ("wrist", "hand", "palm", "ankle", "foot", "toe", "head", "neck", "lower")
 
         for bone in self._bones:
             name = bone["bone_name"]
@@ -890,7 +890,7 @@ class AnimationPage(QWidget):
                 # exactly (idle legs never drift, reset eases back precisely).
                 end_low = chain.end.lower()
                 if "left" in end_low and any(
-                    k in end_low for k in ("ankle", "foot", "toe")
+                    k in end_low for k in ("ankle", "foot", "toe", "leg")
                 ):
                     chain.bend_sign = -chain.bend_sign
             elif ancestors:
@@ -922,7 +922,7 @@ class AnimationPage(QWidget):
         side = "Left" if "left" in low else "Right" if "right" in low else ""
         if "wrist" in low or "hand" in low or "palm" in low:
             part = "Hand"
-        elif "ankle" in low or "foot" in low or "toe" in low:
+        elif "ankle" in low or "foot" in low or "toe" in low or "leg" in low:
             part = "Foot"
         elif "head" in low or "neck" in low:
             part = "Head"
@@ -2480,7 +2480,7 @@ class AnimationPage(QWidget):
         for chain in self._chains:
             row = QFrame()
             icon = "✋" if "hand" in chain.label.lower() else (
-                "🦶" if "foot" in chain.label.lower() else "🙂"
+                "🦶" if ("foot" in chain.label.lower() or "leg" in chain.label.lower()) else "🙂"
             )
             if not chain.draggable:
                 text = f"🔒 {chain.label}"

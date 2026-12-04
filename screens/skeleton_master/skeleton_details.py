@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 import database
 import sqlite3
-from screens.theme import BG, CARD_BG, MUTED, TEXT
+from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 
 class BoneListWidget(QScrollArea):
@@ -503,6 +503,13 @@ class SkeletonDetailsPage(QWidget):
         back_btn.clicked.connect(self._go_back)
         sidebar_layout.addWidget(back_btn)
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload this skeleton from the database")
+        refresh_btn.clicked.connect(self._refresh_skeleton)
+        sidebar_layout.addWidget(refresh_btn)
+
         # Skeleton name
         self.sidebar_name = QLabel("Skeleton Name")
         self.sidebar_name.setWordWrap(True)
@@ -649,6 +656,16 @@ class SkeletonDetailsPage(QWidget):
         
         if self._set_status:
             self._set_status(f"Viewing skeleton: {skeleton['name']} ({len(bones)} bones)")
+
+    def _refresh_skeleton(self) -> None:
+        """Reload the open skeleton and its bones from the database."""
+        if self._skeleton_id is None:
+            return
+        skeleton = database.get_skeleton(self._skeleton_id)
+        if skeleton is None:
+            self._go_back()
+            return
+        self.show_skeleton(skeleton)
 
     def resizeEvent(self, event) -> None:
         """Adjust sidebar width to ~20% of window width."""

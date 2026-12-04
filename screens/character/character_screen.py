@@ -28,7 +28,7 @@ import database
 from screens.character import image_store
 from screens.character_details import CharacterDetailsPage
 from screens.character_details.mark_character import copy_marker_marks
-from screens.theme import BG, CARD_BG, MUTED, TEXT
+from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🧍"
 NAME = "Character"
@@ -153,12 +153,42 @@ class CharacterScreen(QWidget):
         create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload characters from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
         top_bar.addWidget(self.title)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(create_btn)
+
+        # Delete All button
+        delete_all_btn = QPushButton("🗑  Delete All")
+        delete_all_btn.setCursor(Qt.PointingHandCursor)
+        delete_all_btn.setStyleSheet(
+            "QPushButton { background-color: #7f1d1d; color: #e2e8f0;"
+            "  border: none; border-radius: 8px; padding: 8px 16px; font-size: 14px; }"
+            "QPushButton:hover { background-color: #991b1b; }"
+        )
+        delete_all_btn.clicked.connect(self._confirm_delete_all)
+        top_bar.addWidget(delete_all_btn)
+
+        # Export button
+        export_btn = QPushButton("📤  Export Characters")
+        export_btn.setCursor(Qt.PointingHandCursor)
+        export_btn.setStyleSheet(
+            "QPushButton { background-color: #0d9488; color: #e2e8f0;"
+            "  border: none; border-radius: 8px; padding: 8px 16px; font-size: 14px; }"
+            "QPushButton:hover { background-color: #14b8a6; }"
+        )
+        export_btn.clicked.connect(self._export_characters)
+        top_bar.addWidget(export_btn)
+
         root.addLayout(top_bar)
 
         self.status_label = QLabel("")
@@ -261,9 +291,20 @@ class CharacterScreen(QWidget):
         inner.addWidget(image_label)
         inner.addWidget(name_label)
 
-        # Delete button at the bottom of the card
+        # Edit and Delete buttons at the bottom of the card
+        edit_btn = QPushButton("✏️")
+        edit_btn.setCursor(Qt.PointingHandCursor)
+        edit_btn.setToolTip(f"Edit '{character['name']}'")
+        edit_btn.setStyleSheet(
+            "QPushButton { background-color: transparent; color: #38bdf8; "
+            "border: none; padding: 4px; font-size: 13px; }"
+            "QPushButton:hover { color: #0ea5e9; }"
+        )
+        edit_btn.clicked.connect(lambda _, cid=character["id"]: self.open_drawer(cid))
+
         delete_btn = QPushButton("🗑")
         delete_btn.setCursor(Qt.PointingHandCursor)
+        delete_btn.setToolTip(f"Delete '{character['name']}'")
         delete_btn.setStyleSheet(
             "QPushButton { background-color: transparent; color: #f87171; "
             "border: none; padding: 4px; font-size: 13px; }"
@@ -274,6 +315,7 @@ class CharacterScreen(QWidget):
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 8, 0, 0)
         bottom.addStretch()
+        bottom.addWidget(edit_btn)
         bottom.addWidget(delete_btn)
         inner.addLayout(bottom)
 
@@ -304,6 +346,108 @@ class CharacterScreen(QWidget):
             self.show_characters()
         self.status_label.setText(f"Deleted '{character['name']}'.")
 
+    def _confirm_delete_all(self) -> None:
+        """Delete all characters with confirmation."""
+        characters = database.list_characters()
+        if not characters:
+            self.status_label.setText("No characters to delete.")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete ALL characters",
+            f"Delete ALL {len(characters)} characters?\n\n"
+            "This also deletes all image files.\n"
+            "This cannot be undone!",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        # Delete all
+        for character in characters:
+            database.delete_character(character["id"])
+            image_store.delete_image(character["image_path"])
+        self.refresh()
+        if self.stack.currentIndex() == 1:
+            self.show_characters()
+        self.status_label.setText(f"Deleted ALL {len(characters)} characters.")
+
+    def _export_characters(self) -> None:
+        """Export all characters to a .md file in Toon format (JSON)."""
+        characters = database.list_characters()
+        if not characters:
+            self.status_label.setText("No characters to export.")
+            return
+
+        # Build export data in Toon format
+        export_data = {
+            "version": "1.0",
+            "type": "characters",
+            "exported_at": __import__('datetime').datetime.now().isoformat(),
+            "characters": []
+        }
+
+        for char in characters:
+            # Get full character data including animations
+            char_data = {
+                "id": char["id"],
+                "name": char["name"],
+                "description": char["description"] or "",
+                "tags": char["tags"] or "",
+                "category": char["category"] or "human",
+                "gender": char["gender"] or "",
+                "character_type": char["character_type"] or "human",
+                "skeleton_id": char["skeleton_id"],
+                "image_path": char["image_path"] or "",
+                "animations": []
+            }
+            
+            # Fetch animations for this character
+            try:
+                animations = database.list_character_animations(char["id"])
+                for anim in animations:
+                    char_data["animations"].append({
+                        "name": anim["name"],
+                        "speed": anim["speed"],
+                        "leg_amplitude": anim["leg_amplitude"],
+                        "arm_amplitude": anim["arm_amplitude"],
+                        "bob_amount": anim["bob_amount"],
+                        "bob_frequency": anim["bob_frequency"],
+                        "mouth_type": anim["mouth_type"],
+                        "brow_type": anim["brow_type"],
+                        "is_talking": bool(anim["is_talking"])
+                    })
+            except Exception:
+                pass
+            
+            export_data["characters"].append(char_data)
+
+        # Convert to JSON string (Toon format)
+        import json
+        json_str = json.dumps(export_data, indent=2, ensure_ascii=False)
+
+        # Wrap in markdown code block
+        md_content = f"# Character Export\n\n**Exported:** {export_data['exported_at']}\n**Count:** {len(characters)}\n\n---\n\n```json\n{json_str}\n```"
+
+        # Save to file
+        from PySide6.QtWidgets import QFileDialog
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Characters",
+            f"characters_export_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.md",
+            "Markdown Files (*.md);;All Files (*)"
+        )
+        
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(md_content)
+                self.status_label.setText(f"✅ Exported {len(characters)} characters to {file_path}")
+                QMessageBox.information(self, "Export Successful", f"Exported {len(characters)} characters to:\n{file_path}")
+            except Exception as e:
+                self.status_label.setText(f"Export failed: {e}")
+                QMessageBox.warning(self, "Export Failed", str(e))
+
     # -------------------------------------------------------- Drawer UI
     def _build_drawer(self, drawer: QFrame) -> None:
         layout = QVBoxLayout(drawer)
@@ -331,6 +475,45 @@ class CharacterScreen(QWidget):
         self.drawer_name.returnPressed.connect(self._on_save)
         layout.addWidget(name_hint)
         layout.addWidget(self.drawer_name)
+
+        # Description
+        desc_hint = QLabel("Description (optional)")
+        desc_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_description = QLineEdit()
+        self.drawer_description.setPlaceholderText("e.g. Main protagonist, brave knight")
+        self.drawer_description.setStyleSheet(INPUT_STYLE)
+        self.drawer_description.returnPressed.connect(self._on_save)
+        layout.addWidget(desc_hint)
+        layout.addWidget(self.drawer_description)
+
+        # Tags (comma-separated)
+        tags_hint = QLabel("Tags (comma-separated)")
+        tags_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_tags = QLineEdit()
+        self.drawer_tags.setPlaceholderText("e.g. ghost, girl, female, supernatural, horror")
+        self.drawer_tags.setStyleSheet(INPUT_STYLE)
+        self.drawer_tags.returnPressed.connect(self._on_save)
+        layout.addWidget(tags_hint)
+        layout.addWidget(self.drawer_tags)
+
+        # Category dropdown
+        category_hint = QLabel("Category")
+        category_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_category = QComboBox()
+        self.drawer_category.setStyleSheet(INPUT_STYLE)
+        self.drawer_category.setEditable(True)
+        self.drawer_category.addItems(["", "ghost", "human", "animal", "monster", "robot", "alien", "fantasy", "sci-fi", "other"])
+        layout.addWidget(category_hint)
+        layout.addWidget(self.drawer_category)
+
+        # Gender dropdown
+        gender_hint = QLabel("Gender")
+        gender_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_gender = QComboBox()
+        self.drawer_gender.setStyleSheet(INPUT_STYLE)
+        self.drawer_gender.addItems(["", "female", "male", "non-binary", "other"])
+        layout.addWidget(gender_hint)
+        layout.addWidget(self.drawer_gender)
 
         # Character type dropdown
         type_hint = QLabel("Character type")
@@ -410,6 +593,10 @@ class CharacterScreen(QWidget):
         if character_id is None:
             self.drawer_title.setText("Create Character")
             self.drawer_name.clear()
+            self.drawer_description.clear()
+            self.drawer_tags.clear()
+            self.drawer_category.setCurrentIndex(0)
+            self.drawer_gender.setCurrentIndex(0)
             self.drawer_character_type.setCurrentIndex(0)
             self.drawer_skeleton.setCurrentIndex(0)
             # Marker list only applies when creating a new character
@@ -427,6 +614,12 @@ class CharacterScreen(QWidget):
                 return
             self.drawer_title.setText("Edit Character")
             self.drawer_name.setText(character["name"])
+            self.drawer_description.setText(character["description"] or "")
+            self.drawer_tags.setText(character["tags"] or "")
+            category_idx = self.drawer_category.findText(character["category"] or "")
+            self.drawer_category.setCurrentIndex(category_idx if category_idx >= 0 else 0)
+            gender_idx = self.drawer_gender.findText(character["gender"] or "")
+            self.drawer_gender.setCurrentIndex(gender_idx if gender_idx >= 0 else 0)
             stored_type = character["character_type"] or "human"
             type_idx = self.drawer_character_type.findText(stored_type)
             self.drawer_character_type.setCurrentIndex(type_idx if type_idx >= 0 else 0)
@@ -521,6 +714,10 @@ class CharacterScreen(QWidget):
             QMessageBox.warning(self, "Missing name", "Enter the character name.")
             return
 
+        description = self.drawer_description.text().strip()
+        tags = self.drawer_tags.text().strip()
+        category = self.drawer_category.currentText().strip()
+        gender = self.drawer_gender.currentText().strip()
         skeleton_id = self.drawer_skeleton.currentData()
         character_type = self.drawer_character_type.currentText()
         marker_id = self.drawer_marker.currentData()
@@ -538,6 +735,10 @@ class CharacterScreen(QWidget):
                     stored or "",
                     skeleton_id,
                     character_type=character_type,
+                    description=description,
+                    tags=tags,
+                    category=category,
+                    gender=gender,
                 )
                 message = f"Created '{character['name']}'."
                 new_id = character["id"]
@@ -571,6 +772,10 @@ class CharacterScreen(QWidget):
             else:
                 old = database.get_character(self._editing_id)
                 database.rename_character(self._editing_id, name)
+                database.update_character_description(self._editing_id, description)
+                database.update_character_tags(self._editing_id, tags)
+                database.update_character_category(self._editing_id, category)
+                database.update_character_gender(self._editing_id, gender)
                 database.update_character_skeleton(self._editing_id, skeleton_id)
                 database.update_character_type(self._editing_id, character_type)
                 if stored:
@@ -578,6 +783,7 @@ class CharacterScreen(QWidget):
                     image_store.delete_image(old["image_path"])
                 message = f"Saved '{name}'."
                 new_id = self._editing_id
+
         except ValueError as exc:
             if stored:
                 image_store.delete_image(stored)

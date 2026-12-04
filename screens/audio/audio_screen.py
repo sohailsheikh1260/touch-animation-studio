@@ -36,7 +36,7 @@ from screens.audio.audio_shared import (
     PROJECT_SCOPE,
     TOP_BUTTON_STYLE,
 )
-from screens.theme import BG, MUTED, TEXT
+from screens.theme import BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🔊"
 NAME = "Audio"
@@ -68,11 +68,18 @@ class AudioScreen(QWidget):
         create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload audio from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
         top_bar.addWidget(self.title)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(create_btn)
         root.addLayout(top_bar)
 

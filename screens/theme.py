@@ -24,3 +24,11 @@ BACK_BUTTON_STYLE = (
     "  padding: 8px 16px; font-size: 14px;}"
     "QPushButton:hover { background-color: #334155; }"
 )
+
+REFRESH_BUTTON_STYLE = (
+    "QPushButton { background-color: #0f766e; color: #e2e8f0;"
+    "  border: none; border-radius: 8px;"
+    "  padding: 8px 16px; font-size: 14px; font-weight: bold; }"
+    "QPushButton:hover { background-color: #0d9488; }"
+    "QPushButton:pressed { background-color: #115e59; }"
+)

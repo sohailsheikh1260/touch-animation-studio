@@ -301,6 +301,12 @@ class PreviewEditorMixin:
         if drag["mode"] == "end":
             clip.x_end = target_x
             clip.y_end = target_y
+        elif drag["mode"] == "both":
+            # Start stores (y, x), End stores (x, y).
+            clip.x_offset = target_y
+            clip.y_offset = target_x
+            clip.x_end = target_x
+            clip.y_end = target_y
         else:
             clip.x_offset = target_x
             clip.y_offset = target_y
@@ -609,6 +615,25 @@ class PreviewEditorMixin:
     def _on_position_commit(self) -> None:
         if self._selected_scene_clip() is not None:
             self._on_timeline_change()
+
+    def _on_merge(self) -> None:
+        """Merge button: copy Start (x, y) into End (end_x = start_x,
+        end_y = start_y), plus zoom, so the clip stays static."""
+        clip = self._selected_scene_clip()
+        if clip is None:
+            self.status_label.setText(
+                "Select a character or background on the stage or timeline first."
+            )
+            return
+        clip.x_end = getattr(clip, "x_offset", 0.0)
+        clip.y_end = getattr(clip, "y_offset", 0.0)
+        clip.zoom_end = getattr(clip, "zoom_start", 1.0)
+        self._sync_character_tools(clip)
+        self._render_preview()
+        self._on_timeline_change()
+        self.status_label.setText(
+            f"Merged Start into End for '{clip.name}'."
+        )
 
     # ------------------------------------------------ cached db lookups
     def _cached_background(self, bg_id: int):

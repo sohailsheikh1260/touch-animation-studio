@@ -150,6 +150,7 @@ class EditorLeftSidebar(QFrame):
         self.flip_v_btn = self.tools_tab.flip_v_btn
         self.drag_mode_start = self.tools_tab.drag_mode_start
         self.drag_mode_end = self.tools_tab.drag_mode_end
+        self.drag_mode_both = self.tools_tab.drag_mode_both
         self._pos_spins = self.tools_tab._pos_spins
         self._zoom_spins = self.effect_tab._zoom_spins
 
@@ -226,6 +227,9 @@ class EditorLeftSidebar(QFrame):
         )
         self.tools_tab.on_nudge = (
             lambda direction: self._dispatch("on_nudge", direction)
+        )
+        self.tools_tab.on_merge = (
+            lambda: self._dispatch("on_merge")
         )
         self.tools_tab.on_save_scene = (
             lambda name, start, end: self._dispatch(

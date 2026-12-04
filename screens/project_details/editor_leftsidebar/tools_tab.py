@@ -48,6 +48,7 @@ class ToolsTab(ListTab):
         self.on_nudge = None             # callable(direction: str)
         self.on_zoom_changed = None      # callable(point_key: str, value: int)
         self.on_zoom_commit = None       # callable()
+        self.on_merge = None             # callable() -> copy Start into End
 
         self._pos_spins: dict[str, QSpinBox] = {}
         self._zoom_spins: dict[str, QSpinBox] = {}
@@ -272,8 +273,9 @@ class ToolsTab(ListTab):
         )
         self.drag_mode_start = QRadioButton("Start")
         self.drag_mode_end = QRadioButton("End")
+        self.drag_mode_both = QRadioButton("Both")
         self.drag_mode_start.setChecked(True)
-        for radio in (self.drag_mode_start, self.drag_mode_end):
+        for radio in (self.drag_mode_start, self.drag_mode_end, self.drag_mode_both):
             radio.setStyleSheet(
                 f"background: transparent; color: {TEXT}; font-size: 12px;"
             )
@@ -281,6 +283,7 @@ class ToolsTab(ListTab):
         mode_row.addWidget(mode_label)
         mode_row.addWidget(self.drag_mode_start)
         mode_row.addWidget(self.drag_mode_end)
+        mode_row.addWidget(self.drag_mode_both)
         pos_col.addWidget(mode_row_w)
 
         # Animation speed (walk-cycle frequency multiplier)
@@ -516,6 +519,11 @@ class ToolsTab(ListTab):
         if callable(callback):
             callback(point_key, value)
 
+    def _on_merge_clicked(self) -> None:
+        callback = getattr(self, "on_merge", None)
+        if callable(callback):
+            callback()
+
     def _on_position_commit(self) -> None:
         callback = getattr(self, "on_position_commit", None)
         if callable(callback):
@@ -537,7 +545,9 @@ class ToolsTab(ListTab):
             spin.blockSignals(False)
 
     def drag_point_mode(self) -> str:
-        """Which point the next stage-drag defines: "start" or "end"."""
+        """Which point the next stage-drag defines: "start", "end" or "both"."""
+        if self.drag_mode_both.isChecked():
+            return "both"
         return "start" if self.drag_mode_start.isChecked() else "end"
 
     def _on_speed_spin_changed(self, value: float) -> None:

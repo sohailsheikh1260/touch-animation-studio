@@ -1,9 +1,14 @@
 """App configuration.
 
-Put your Groq API key here (chat tab uses it). Never commit real keys.
-You can also set the GROQ_API_KEY environment variable or a GROQ_API_KEY
-line in the `.env` file — this file takes priority.
+Put API keys here (never commit real keys). You can also use the matching
+environment variable or a line in `.env`; this file takes priority.
+
+- GROQ_API_KEY: existing Groq chat tab.
+- NVIDIA_API_KEY: NVIDIA NIM free chat board in Script Details.
 """
+
+
+NVIDIA_API_KEY = ""
 
 
 BODY_PARTS = [

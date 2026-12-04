@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import database
 from screens.audio import audio_store
 from screens.project_details.project_editor import ProjectEditorPage
-from screens.theme import BG, CARD_BG, MUTED, TEXT
+from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "📂"
 NAME = "Project"
@@ -143,11 +143,18 @@ class ProjectScreen(QWidget):
         create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload projects from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
         top_bar.addWidget(self.title)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(create_btn)
         root.addLayout(top_bar)
 
@@ -448,6 +455,12 @@ class ProjectScreen(QWidget):
                 project = database.create_project(name, description)
                 message = f"Created '{project['name']}'."
                 new_id = project["id"]
+                # Auto-create a script linked to this project
+                try:
+                    script_name = f"{name} Script"
+                    database.create_script(script_name, project_id=new_id)
+                except ValueError:
+                    pass  # script name might already exist; ignore
             else:
                 database.update_project(self._editing_id, name, description)
                 message = f"Saved '{name}'."

@@ -28,7 +28,7 @@ import database
 from screens.character_details.mark_character import MarkCharacterPage
 from screens.marker import image_store
 from screens.marker.mark_store import MarkerMarkStore
-from screens.theme import BG, BACK_BUTTON_STYLE, CARD_BG, MUTED, TEXT
+from screens.theme import BG, BACK_BUTTON_STYLE, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "📍"
 NAME = "Marker"
@@ -122,9 +122,16 @@ class MarkerScreen(QWidget):
         self.create_btn.setStyleSheet(CREATE_BUTTON_STYLE)
         self.create_btn.clicked.connect(lambda: self.open_drawer())
 
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload markers from the database")
+        refresh_btn.clicked.connect(self.refresh)
+
         top_bar = QHBoxLayout()
         top_bar.addWidget(back_btn)
         top_bar.addStretch()
+        top_bar.addWidget(refresh_btn)
         top_bar.addWidget(self.create_btn)
         root.addLayout(top_bar)
 

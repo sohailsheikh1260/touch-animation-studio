@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -58,7 +59,7 @@ from screens.project_details.timeline_scroll import TimelineScroll
 from screens.project_details.timeline_widget import TimelineWidget
 from screens.project_details import character_animator
 from screens.project_details.video_exporter import ExportWorker
-from screens.theme import MUTED, TEXT
+from screens.theme import MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🎬"
 
@@ -163,6 +164,7 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         self.left_sidebar.on_zoom_changed = self._on_zoom_changed
         self.left_sidebar.on_zoom_commit = self._on_zoom_commit
         self.left_sidebar.on_nudge = self._on_nudge
+        self.left_sidebar.on_merge = self._on_merge
         # Tools tab: "Save Scene" -> capture the timeline range as a scene.
         self.left_sidebar.on_save_scene = self._on_save_scene
         # Scenes tab: "Import" -> drop a saved scene in at the playhead.
@@ -224,6 +226,23 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         delete_btn.setStyleSheet(DELETE_BUTTON_STYLE)
         delete_btn.clicked.connect(self.screen.delete_current_project)
 
+        # Export Script button
+        export_script_btn = QPushButton("📤 Export Script")
+        export_script_btn.setCursor(Qt.PointingHandCursor)
+        export_script_btn.setStyleSheet(
+            "QPushButton { background-color: #0d9488; color: #e2e8f0;"
+            "  border: none; border-radius: 8px; padding: 8px 16px; font-size: 13px; }"
+            "QPushButton:hover { background-color: #14b8a6; }"
+        )
+        export_script_btn.clicked.connect(self._export_script)
+        export_script_btn.setToolTip("Export linked script to .md file (Toon format)")
+
+        refresh_btn = QPushButton("↻  Refresh")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(REFRESH_BUTTON_STYLE)
+        refresh_btn.setToolTip("Reload this project and timeline from the database")
+        refresh_btn.clicked.connect(self._refresh_project)
+
         self.status_label = QLabel("")
         self.status_label.setStyleSheet(
             f"color: {MUTED}; font-size: 11px; {PANEL_LABEL_STYLE}"
@@ -240,6 +259,8 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         layout.addWidget(self.status_label)
         layout.addWidget(edit_btn)
         layout.addWidget(delete_btn)
+        layout.addWidget(export_script_btn)
+        layout.addWidget(refresh_btn)
         return bar
 
     # ------------------------------------------------------- screen size
@@ -604,6 +625,13 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         )
         self._render_preview()
 
+    def _refresh_project(self) -> None:
+        """Reload the current project and its timeline from the database."""
+        if self.project_id is None:
+            return
+        self.load(self.project_id)
+        self.status_label.setText("Refreshed from database.")
+
     def _refresh_header(self) -> None:
         project = database.get_project(self.project_id) if self.project_id else None
         if project is None:
@@ -688,6 +716,14 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
                               getattr(clip, "flip_h", False), getattr(clip, "flip_v", False)))
         clips.extend(self._audio_clip_rows())
         database.save_clips(self.project_id, clips)
+        # Mirror timeline edits into any script linked to this project.
+        try:
+            from screens.script.project_sync import sync_timeline_to_scripts
+
+            sync_timeline_to_scripts(self.project_id)
+        except Exception:
+            # Sync must never break timeline persistence.
+            pass
 
     def _on_remove_selected(self) -> None:
         if self.timeline.remove_selected():
@@ -1286,6 +1322,77 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         self.play_btn.setEnabled(True)
         self.export_progress.hide()
         self.status_label.setText(f"❌ Export failed: {message}")
+
+    def _export_script(self) -> None:
+        """Export the script linked to this project as a .md file (Toon format JSON)."""
+        if self.project_id is None:
+            self.status_label.setText("❌ No project loaded")
+            return
+        
+        # Find script linked to this project
+        scripts = database.list_scripts_for_project(self.project_id)
+        if not scripts:
+            self.status_label.setText("❌ No script linked to this project")
+            QMessageBox.information(self, "No Script", "No script is linked to this project.")
+            return
+        
+        # Use the first script (or could prompt if multiple)
+        script = scripts[0]
+        
+        # Build export data in Toon format
+        export_data = {
+            "version": "1.0",
+            "type": "script",
+            "exported_at": __import__('datetime').datetime.now().isoformat(),
+            "script": {
+                "id": script["id"],
+                "name": script["name"],
+                "project_id": script["project_id"],
+                "scenes": []
+            }
+        }
+        
+        # Fetch all scenes for this script
+        scenes = database.list_script_scenes(script["id"])
+        for scene_row in scenes:
+            scene_data = database.script_scene_data(scene_row)
+            export_data["script"]["scenes"].append({
+                "id": scene_row["id"],
+                "name": scene_row["name"],
+                "data": scene_data
+            })
+        
+        # Convert to JSON string (Toon format)
+        json_str = json.dumps(export_data, indent=2, ensure_ascii=False)
+        
+        # Wrap in markdown code block
+        md_content = (
+            f"# Script Export\n\n"
+            f"**Exported:** {export_data['exported_at']}\n"
+            f"**Script:** {script['name']}\n"
+            f"**Project ID:** {self.project_id}\n"
+            f"**Scenes:** {len(scenes)}\n\n"
+            f"---\n\n"
+            f"```json\n{json_str}\n```"
+        )
+        
+        # Save to file
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Script",
+            f"script_{script['name']}_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.md",
+            "Markdown Files (*.md);;All Files (*)"
+        )
+        
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(md_content)
+                self.status_label.setText(f"✅ Script exported: {file_path}")
+                QMessageBox.information(self, "Export Successful", f"Script exported to:\n{file_path}")
+            except Exception as e:
+                self.status_label.setText(f"❌ Export failed: {e}")
+                QMessageBox.warning(self, "Export Failed", str(e))
 
     def _retire_export_worker(self) -> None:
         """Keep finished workers alive: dropping the last Python reference
