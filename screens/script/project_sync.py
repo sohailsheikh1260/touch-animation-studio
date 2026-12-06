@@ -310,6 +310,71 @@ def remove_script_scene_from_project(scene_id: int, refresh: bool = True) -> int
     return project_id
 
 
+def _shift_scene_items(
+    data: dict, delta: float, start: float, end: float
+) -> None:
+    """Move absolute item times with their scene and keep them in range."""
+    for key in ("character", "backgoundId", "backgroundId"):
+        items = data.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_start = item.get("start")
+            raw_end = item.get("end")
+            if raw_start not in (None, ""):
+                value = _number(raw_start, start) + delta
+                value = min(max(value, start), max(start, end - 0.1))
+                item["start"] = value
+            if raw_end not in (None, ""):
+                floor = _number(item.get("start"), start) + 0.1
+                value = _number(raw_end, end) + delta
+                item["end"] = min(max(value, floor), end)
+
+
+def move_script_scene(
+    scene_id: int, start: float, end: float, refresh: bool = False
+) -> int | None:
+    """Move/resize a scene range, carrying its clips to the new time."""
+    project_id: int | None = None
+    with _guard() as acquired:
+        if not acquired:
+            return None
+        scene = database.get_script_scene(int(scene_id))
+        if scene is None:
+            return None
+        data = database.script_scene_data(scene)
+        old_start, old_end = _scene_start_end(data)
+        new_start = max(0.0, _number(start, old_start))
+        new_end = max(new_start + 0.1, _number(end, new_start + 0.1))
+        _shift_scene_items(data, new_start - old_start, new_start, new_end)
+        data["start"] = new_start
+        data["end"] = new_end
+        database.update_script_scene_data(int(scene_id), data)
+
+        script = database.get_script(scene["script_id"])
+        if script is not None and script["project_id"] is not None:
+            project_id = int(script["project_id"])
+            rows = database.list_clips(project_id)
+            # Drop clips from both the old and the new range so a moved
+            # scene cannot leave stale clips behind.
+            kept = [
+                _clip_tuple(row)
+                for row in rows
+                if row["kind"] == "audio"
+                or not (
+                    _row_overlaps(row, old_start, old_end)
+                    or _row_overlaps(row, new_start, new_end)
+                )
+            ]
+            kept.extend(_json_clips(data, new_start))
+            database.save_clips(project_id, kept)
+    if project_id is not None and refresh:
+        refresh_open_project_editor(project_id)
+    return project_id
+
+
 # -------------------------------------------------------------- project -> DB
 def _scene_from_rows(
     data: dict, rows: list, used_clip_ids: set[int] | None = None

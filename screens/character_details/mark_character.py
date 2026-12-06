@@ -9,7 +9,7 @@
 import json
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -51,35 +51,173 @@ from screens.character_details.styles import (
 ICON = "🧍"
 
 
-def default_part_payload() -> str:
-    """Default coordinates/size for a new part (drag to reposition later)."""
-    return json.dumps(
-        {
-            "top": 200,
-            "left": 200,
-            "width": 200,
-            "height": 200,
-            "x": 200,
-            "y": 200,
-        }
-    )
+# Fallback box used when a part has no layout entry or the owner has no image.
+_LEGACY_BOX = {"top": 200, "left": 200, "width": 200, "height": 200, "x": 200, "y": 200}
+
+# Characters do not invent their own marking. The default marking comes from
+# this row in the `markers` table and its `marker_parts` rows.
+DEFAULT_MARKER_ID = 1
+
+# Name-based fallback used only by the marker editor's "Add All Parts" (a
+# marker cannot copy itself). Values are fractions of the source image.
+_PART_LAYOUT = {
+    "head": (0.385, 0.020, 0.230, 0.190),
+    "body": (0.355, 0.200, 0.290, 0.330),
+    "hand_left_upper": (0.250, 0.230, 0.130, 0.160),
+    "hand_left_lower": (0.235, 0.390, 0.130, 0.160),
+    "hand_right_upper": (0.620, 0.230, 0.130, 0.160),
+    "hand_right_lower": (0.635, 0.390, 0.130, 0.160),
+    "leg_left_upper": (0.360, 0.530, 0.135, 0.210),
+    "leg_left_lower": (0.360, 0.740, 0.135, 0.220),
+    "leg_right_upper": (0.505, 0.530, 0.135, 0.210),
+    "leg_right_lower": (0.505, 0.740, 0.135, 0.220),
+    "lip_happy": (0.445, 0.140, 0.110, 0.055),
+    "lip_idle": (0.445, 0.140, 0.110, 0.055),
+    "lip_scared": (0.445, 0.140, 0.110, 0.055),
+    "lip_angry": (0.445, 0.140, 0.110, 0.055),
+    "lip_shocked": (0.445, 0.140, 0.110, 0.055),
+    # Gesture variants live on the matching lower hand.
+    "hand_left_open": (0.235, 0.390, 0.130, 0.160),
+    "hand_right_open": (0.635, 0.390, 0.130, 0.160),
+    "hand_left_close": (0.235, 0.390, 0.130, 0.160),
+    "hand_right_close": (0.635, 0.390, 0.130, 0.160),
+    "hand_left_point": (0.235, 0.390, 0.130, 0.160),
+    "hand_right_point": (0.635, 0.390, 0.130, 0.160),
+}
+
+
+def _scaled_box(fractions, image_w: int, image_h: int) -> dict:
+    left_f, top_f, width_f, height_f = fractions
+    width = max(1, int(round(width_f * image_w)))
+    height = max(1, int(round(height_f * image_h)))
+    left = max(0, min(int(round(left_f * image_w)), max(0, image_w - width)))
+    top = max(0, min(int(round(top_f * image_h)), max(0, image_h - height)))
+    return {
+        "top": top,
+        "left": left,
+        "width": width,
+        "height": height,
+        "x": left,
+        "y": top,
+    }
+
+
+def default_part_payload(
+    part_name: str = "",
+    image_size: tuple[int, int] | None = None,
+) -> str:
+    """Fallback coordinates for the marker editor's "Add All Parts"."""
+    box = None
+    if part_name and image_size:
+        fractions = _PART_LAYOUT.get(part_name)
+        if fractions:
+            box = _scaled_box(fractions, int(image_size[0]), int(image_size[1]))
+    return json.dumps(box or dict(_LEGACY_BOX))
+
+
+def _path_size(path) -> tuple[int, int] | None:
+    """Read an image's pixel size without decoding the whole image."""
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if size.isValid() and size.width() > 1 and size.height() > 1:
+        return (size.width(), size.height())
+    return None
+
+
+def _owner_image_size(store, owner_id: int) -> tuple[int, int] | None:
+    try:
+        owner = store.get_owner(owner_id)
+    except Exception:
+        return None
+    image_path = owner["image_path"] if owner is not None else ""
+    if not image_path:
+        return None
+    try:
+        path = store.image_store.absolute_path(image_path)
+    except Exception:
+        return None
+    return _path_size(path)
+
+
+def _marker_image_size(marker_id: int) -> tuple[int, int] | None:
+    try:
+        marker = database.get_marker(marker_id)
+    except Exception:
+        return None
+    if marker is None or not marker["image_path"]:
+        return None
+    try:
+        from screens.marker import image_store as marker_image_store
+
+        path = marker_image_store.absolute_path(marker["image_path"])
+    except Exception:
+        return None
+    return _path_size(path)
+
+
+def _scale_payload(
+    payload: str,
+    source_size: tuple[int, int] | None,
+    target_size: tuple[int, int] | None,
+) -> str:
+    """Scale a mark payload from the marker image to the character image."""
+    if not source_size or not target_size or source_size == target_size:
+        return payload or "{}"
+    try:
+        data = json.loads(payload or "{}")
+    except (ValueError, TypeError):
+        return payload or "{}"
+    if not isinstance(data, dict):
+        return payload or "{}"
+    scale_x = target_size[0] / source_size[0]
+    scale_y = target_size[1] / source_size[1]
+    left = data.get("left", data.get("x"))
+    top = data.get("top", data.get("y"))
+    if isinstance(left, (int, float)) and not isinstance(left, bool):
+        data["left"] = max(0, int(round(left * scale_x)))
+        data["x"] = data["left"]
+    if isinstance(top, (int, float)) and not isinstance(top, bool):
+        data["top"] = max(0, int(round(top * scale_y)))
+        data["y"] = data["top"]
+    for key, factor in (("width", scale_x), ("height", scale_y)):
+        value = data.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            data[key] = max(1, int(round(value * factor)))
+    return json.dumps(data)
+
+
+def default_marker_id() -> int | None:
+    """Return marker id 1, falling back to the first marker that exists."""
+    try:
+        markers = database.list_markers()
+    except Exception:
+        return None
+    for row in markers:
+        if int(row["id"]) == DEFAULT_MARKER_ID:
+            return DEFAULT_MARKER_ID
+    return int(markers[0]["id"]) if markers else None
 
 
 def seed_default_marks(owner_id: int, store=None) -> int:
-    """Add every standard mark the owner is missing.
+    """Add the default marker's marks (marker id 1) the owner is missing.
 
-    Shared by the Mark tab's "Add All Parts" button and by the
-    create-character drawer's Marking option, so both produce exactly the
-    same default character marks. Returns how many marks were created.
+    For characters this copies the `markers` row with id 1 and its
+    `marker_parts` rows - no marking is generated locally. The marker editor's
+    "Add All Parts" keeps the name-based fallback because a marker has no
+    character marker to copy from.
     """
     store = store or CharacterMarkStore()
+    if getattr(store, "kind", "") == "Character":
+        marker_id = default_marker_id()
+        return copy_marker_marks(marker_id, owner_id) if marker_id else 0
     used = {p["part_name"] for p in store.list_parts(owner_id)}
-    payload = default_part_payload()
+    image_size = _owner_image_size(store, owner_id)
     added = 0
     for name in store.part_names:
         if name in used:
             continue
         used.add(name)  # a name listed twice in part_names = one part
+        payload = default_part_payload(name, image_size)
         try:
             store.create_part(owner_id, name, "", payload)
         except ValueError:
@@ -88,24 +226,102 @@ def seed_default_marks(owner_id: int, store=None) -> int:
     return added
 
 
+def _is_auto_generated(
+    part_name: str, data: dict, image_size: tuple[int, int] | None
+) -> bool:
+    """True when a part still sits on a box this module generated."""
+    coords = tuple(data.get(key) for key in ("left", "top", "width", "height"))
+    if coords == (200, 200, 200, 200):
+        return True
+    if image_size and part_name in _PART_LAYOUT:
+        expected = _scaled_box(_PART_LAYOUT[part_name], *image_size)
+        expected_coords = tuple(
+            expected[key] for key in ("left", "top", "width", "height")
+        )
+        if coords == expected_coords:
+            return True
+    return False
+
+
+def repair_default_marks(owner_id: int, store=None) -> int:
+    """Replace auto-generated boxes with marker id 1's `marker_parts` geometry.
+
+    Both the old stacked (200, 200) boxes and the temporary generated layout
+    are detected and set to the marker's exact parts (scaled to the character
+    image). Marks the user dragged or edited are left untouched. Missing
+    marker parts are added. Returns how many marks were changed.
+    """
+    store = store or CharacterMarkStore()
+    if getattr(store, "kind", "") != "Character":
+        return 0
+    marker_id = default_marker_id()
+    if marker_id is None:
+        return 0
+    image_size = _owner_image_size(store, owner_id)
+    source_size = _marker_image_size(marker_id)
+    current = {p["part_name"]: p for p in store.list_parts(owner_id)}
+    changed = 0
+    for marker_part in database.list_marker_parts(marker_id):
+        name = marker_part["part_name"]
+        payload = _scale_payload(
+            marker_part["payload"] or "{}", source_size, image_size
+        )
+        part = current.get(name)
+        if part is None:
+            try:
+                store.create_part(
+                    owner_id, name, marker_part["note"] or "", payload
+                )
+            except ValueError:
+                continue
+            changed += 1
+            continue
+        try:
+            data = json.loads(part["payload"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(data, dict) or not _is_auto_generated(
+            name, data, image_size
+        ):
+            continue
+        try:
+            fresh = json.loads(payload)
+        except (ValueError, TypeError):
+            continue
+        # Keep non-geometry flags the user may have toggled.
+        for key in ("visible", "locked", "z"):
+            if key in data:
+                fresh[key] = data[key]
+        store.update_part(
+            part["id"], name, part["note"] or "", json.dumps(fresh)
+        )
+        changed += 1
+    return changed
+
+
 def copy_marker_marks(marker_id: int, character_id: int) -> int:
     """Copy a marker's marks onto a character (same names + box geometry).
 
-    Used by the create-character drawer's Marker option: a new character can
-    start from a marker's markup instead of starting empty. Names already on
-    the character are kept, so this is safe to call again. Returns how many
+    Geometry is scaled from the marker image to the character image so the
+    boxes line up even when the two images have different sizes. Names already
+    on the character are kept, so this is safe to call again. Returns how many
     marks were copied.
     """
     used = {p["part_name"] for p in database.list_character_parts(character_id)}
+    source_size = _marker_image_size(marker_id)
+    target_size = _owner_image_size(CharacterMarkStore(), character_id)
     copied = 0
     for part in database.list_marker_parts(marker_id):
         name = part["part_name"]
         if name in used:
             continue
         used.add(name)
+        payload = _scale_payload(
+            part["payload"] or "{}", source_size, target_size
+        )
         try:
             database.create_character_part(
-                character_id, name, part["note"] or "", part["payload"] or "{}"
+                character_id, name, part["note"] or "", payload
             )
         except ValueError:
             continue  # skip names the database rejects
@@ -310,14 +526,6 @@ class MarkCharacterPage(QWidget):
         part_input_row.addWidget(self.part_input, 1)
         part_input_row.addWidget(self.add_part_btn)
 
-        # Bulk actions: one full-width button per row so the narrow (20%)
-        # sidebar never overflows horizontally, even at the minimum window size.
-        self.add_all_btn = QPushButton("＋ Add All Parts")
-        self.add_all_btn.setCursor(Qt.PointingHandCursor)
-        self.add_all_btn.setStyleSheet(TOP_BUTTON_STYLE)
-        self.add_all_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.add_all_btn.setEnabled(False)  # enabled when parts are missing
-        self.add_all_btn.clicked.connect(self._on_add_all_parts)
 
         self.delete_all_btn = QPushButton("🗑 Delete All Parts")
         self.delete_all_btn.setCursor(Qt.PointingHandCursor)
@@ -329,7 +537,6 @@ class MarkCharacterPage(QWidget):
         sidebar.addWidget(parts_caption)
         sidebar.addWidget(self.parts_host, 1)
         sidebar.addLayout(part_input_row)
-        sidebar.addWidget(self.add_all_btn)
         sidebar.addWidget(self.delete_all_btn)
         sidebar.addStretch()
 
@@ -555,7 +762,6 @@ class MarkCharacterPage(QWidget):
     def _update_bulk_buttons(self, used: set, part_count: int) -> None:
         """Sync the bulk action buttons with the parts currently added."""
         missing = [name for name in self._store.part_names if name not in used]
-        self.add_all_btn.setEnabled(bool(missing))
         self.delete_all_btn.setEnabled(part_count > 0)
 
     def _on_add_part(self) -> None:
@@ -581,23 +787,6 @@ class MarkCharacterPage(QWidget):
         self._refresh_parts()
         self._apply_image_view()
         self._set_status(f"Added body part '{name}'.")
-
-    def _on_add_all_parts(self) -> None:
-        """Add every standard part that is not on the character yet."""
-        if self._character_id is None:
-            return
-        character = self._store.get_owner(self._character_id)
-        if character is None:
-            self._refresh_parts()
-            self._set_status(f"{self._store.kind} no longer exists.")
-            return
-        added = seed_default_marks(self._character_id, self._store)
-        self._refresh_parts()
-        self._apply_image_view()
-        if added:
-            self._set_status(f"Added {added} missing body part(s).")
-        else:
-            self._set_status("All body parts are already added.")
 
     def _on_delete_all_parts(self) -> None:
         """Remove every body part of the character (after confirmation)."""

@@ -26,6 +26,56 @@ import sqlite3
 from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 
+class _DatabaseSkeletonStore:
+    """Default bone store: skeleton master templates in `skeleton_bones`.
+
+    A different store can be injected so the same UI can edit bones that live
+    in another table (e.g. a blueprint's own skeleton bones).
+    """
+
+    def get_owner(self, owner_id: int):
+        return database.get_skeleton(owner_id)
+
+    def list_bones(self, owner_id: int) -> list:
+        return database.list_skeleton_master_bones(owner_id)
+
+    def get_bone(self, bone_id: int):
+        return database.get_skeleton_bone(bone_id)
+
+    def create_bone(
+        self,
+        owner_id: int,
+        bone_name: str,
+        parent_name: str | None = None,
+        x_offset: float = 0.0,
+        y_offset: float = 0.0,
+        length: float = 50.0,
+        angle: float = 0.0,
+        z_order: int = 0,
+    ):
+        return database.create_skeleton_master_bone(
+            owner_id, bone_name, parent_name, x_offset, y_offset, length, angle, z_order
+        )
+
+    def update_bone(
+        self,
+        bone_id: int,
+        bone_name: str,
+        parent_name: str | None = None,
+        x_offset: float = 0.0,
+        y_offset: float = 0.0,
+        length: float = 50.0,
+        angle: float = 0.0,
+        z_order: int = 0,
+    ) -> None:
+        database.update_skeleton_bone(
+            bone_id, bone_name, parent_name, x_offset, y_offset, length, angle, z_order
+        )
+
+    def delete_bone(self, bone_id: int) -> None:
+        database.delete_skeleton_bone(bone_id)
+
+
 class BoneListWidget(QScrollArea):
     """Scrollable list of bones in the sidebar."""
     
@@ -181,6 +231,7 @@ class SkeletonCanvas(QWidget):
         self._scale = 1.0
         self._offset_x = 0
         self._offset_y = 0
+        self._store = _DatabaseSkeletonStore()
         
         # Dragging state
         self._dragging_bone: str | None = None
@@ -197,6 +248,10 @@ class SkeletonCanvas(QWidget):
     def set_skeleton_id(self, skeleton_id: int) -> None:
         """Set skeleton ID for saving bone positions."""
         self._skeleton_id = skeleton_id
+
+    def set_store(self, store) -> None:
+        """Use an alternate bone store for saving dragged bone positions."""
+        self._store = store
         
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -418,8 +473,7 @@ class SkeletonCanvas(QWidget):
                     new_y = final_offset.y()
                     
                     # Save to database
-                    import database
-                    database.update_skeleton_bone(
+                    self._store.update_bone(
                         bone["id"],
                         bone["bone_name"],
                         bone["parent_name"],
@@ -469,10 +523,12 @@ class SkeletonDetailsPage(QWidget):
         go_back,
         set_status,
         parent: QWidget | None = None,
+        store=None,
     ) -> None:
         super().__init__(parent)
         self._go_back = go_back
         self._set_status = set_status
+        self._store = store or _DatabaseSkeletonStore()
         self._skeleton_id: int | None = None
         self._bones: list = []
 
@@ -603,6 +659,7 @@ class SkeletonDetailsPage(QWidget):
         self.scroll.setStyleSheet(f"background-color: {BG}; border: none;")
         
         self.canvas = SkeletonCanvas()
+        self.canvas.set_store(self._store)
         self.canvas.bone_moved.connect(self._on_bone_moved)
         self.scroll.setWidget(self.canvas)
         main_layout.addWidget(self.scroll, 1)
@@ -647,7 +704,7 @@ class SkeletonDetailsPage(QWidget):
         self.main_title.setText(f"🦴  {skeleton['name']}")
         
         # Load bones
-        bones = database.list_skeleton_master_bones(skeleton["id"])
+        bones = self._store.list_bones(skeleton["id"])
         self._bones = bones  # Store for dropdown
         self.canvas.set_bones(bones)
         self.canvas.set_skeleton_id(skeleton["id"])
@@ -661,7 +718,7 @@ class SkeletonDetailsPage(QWidget):
         """Reload the open skeleton and its bones from the database."""
         if self._skeleton_id is None:
             return
-        skeleton = database.get_skeleton(self._skeleton_id)
+        skeleton = self._store.get_owner(self._skeleton_id)
         if skeleton is None:
             self._go_back()
             return
@@ -913,13 +970,13 @@ class SkeletonDetailsPage(QWidget):
 
         try:
             if self._editing_bone_id is None:
-                database.create_skeleton_master_bone(
+                self._store.create_bone(
                     self._skeleton_id, name, parent_name,
                     x_offset, y_offset, length, angle, z_order
                 )
                 message = f"Created bone '{name}'."
             else:
-                database.update_skeleton_bone(
+                self._store.update_bone(
                     self._editing_bone_id, name, parent_name,
                     x_offset, y_offset, length, angle, z_order
                 )
@@ -937,7 +994,7 @@ class SkeletonDetailsPage(QWidget):
     def _on_bone_delete(self) -> None:
         if self._editing_bone_id is None:
             return
-        bone = database.get_skeleton_bone(self._editing_bone_id)
+        bone = self._store.get_bone(self._editing_bone_id)
         if bone is None:
             return
         answer = QMessageBox.question(
@@ -949,7 +1006,7 @@ class SkeletonDetailsPage(QWidget):
         )
         if answer != QMessageBox.Yes:
             return
-        database.delete_skeleton_bone(bone["id"])
+        self._store.delete_bone(bone["id"])
         self._refresh_bones()
         self.close_bone_drawer()
         if self._set_status:
@@ -957,7 +1014,7 @@ class SkeletonDetailsPage(QWidget):
 
     def _on_bone_delete_from_list(self, bone_id: int) -> None:
         """Delete bone from context menu in bone list."""
-        bone = database.get_skeleton_bone(bone_id)
+        bone = self._store.get_bone(bone_id)
         if bone is None:
             return
         answer = QMessageBox.question(
@@ -969,14 +1026,15 @@ class SkeletonDetailsPage(QWidget):
         )
         if answer != QMessageBox.Yes:
             return
-        database.delete_skeleton_bone(bone["id"])
+        self._store.delete_bone(bone["id"])
         self._refresh_bones()
         if self._set_status:
             self._set_status(f"Deleted bone '{bone['bone_name']}'.")
 
     def _refresh_bones(self) -> None:
         """Reload bones from database and update UI."""
-        bones = database.list_skeleton_master_bones(self._skeleton_id)
+        bones = self._store.list_bones(self._skeleton_id)
+        self._bones = bones
         self.canvas.set_bones(bones)
         self.bone_list.set_bones(bones)
         self.sidebar_bone_count.setText(f"{len(bones)} bones")

@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (
 
 import database
 from screens.character import image_store
+from screens.character_blueprint import image_store as blueprint_image_store
 from screens.character_details import CharacterDetailsPage
-from screens.character_details.mark_character import copy_marker_marks
+from screens.character_details.defaults import seed_new_character_defaults
 from screens.theme import BG, CARD_BG, MUTED, REFRESH_BUTTON_STYLE, TEXT
 
 ICON = "🧍"
@@ -542,6 +543,15 @@ class CharacterScreen(QWidget):
         layout.addWidget(self.marker_hint)
         layout.addWidget(self.drawer_marker)
 
+        # Blueprint dropdown: start from a blueprint's skeleton + marker
+        self.blueprint_hint = QLabel("Blueprint (optional)")
+        self.blueprint_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
+        self.drawer_blueprint = QComboBox()
+        self.drawer_blueprint.setStyleSheet(INPUT_STYLE)
+        self.drawer_blueprint.addItem("(No blueprint)", None)
+        layout.addWidget(self.blueprint_hint)
+        layout.addWidget(self.drawer_blueprint)
+
         image_hint = QLabel("Character image")
         image_hint.setStyleSheet(f"color: {MUTED}; font-size: 12px; {CARD_LABEL_STYLE}")
         self.drawer_preview = QLabel("No image chosen")
@@ -590,6 +600,16 @@ class CharacterScreen(QWidget):
         except Exception:
             pass
 
+        # Populate blueprint dropdown from blueprint table
+        self.drawer_blueprint.clear()
+        self.drawer_blueprint.addItem("(No blueprint)", None)
+        try:
+            blueprints = database.list_character_blueprints()
+            for bp in blueprints:
+                self.drawer_blueprint.addItem(bp["name"] or "Unnamed", bp["id"])
+        except Exception:
+            pass
+
         if character_id is None:
             self.drawer_title.setText("Create Character")
             self.drawer_name.clear()
@@ -599,6 +619,7 @@ class CharacterScreen(QWidget):
             self.drawer_gender.setCurrentIndex(0)
             self.drawer_character_type.setCurrentIndex(0)
             self.drawer_skeleton.setCurrentIndex(0)
+            self.drawer_blueprint.setCurrentIndex(0)
             # Marker list only applies when creating a new character
             self.drawer_marker.clear()
             self.drawer_marker.addItem("(No marker)", None)
@@ -721,6 +742,7 @@ class CharacterScreen(QWidget):
         skeleton_id = self.drawer_skeleton.currentData()
         character_type = self.drawer_character_type.currentText()
         marker_id = self.drawer_marker.currentData()
+        blueprint_id = self.drawer_blueprint.currentData()
 
         try:
             stored = image_store.save_image(self._pending_image) if self._pending_image else None
@@ -730,10 +752,14 @@ class CharacterScreen(QWidget):
 
         try:
             if self._editing_id is None:
+                # If a blueprint is selected, we'll copy its full setup after create.
+                # Don't also attach the manually-picked skeleton in that case.
+                create_skeleton_id = None if blueprint_id else skeleton_id
+
                 character = database.create_character(
                     name,
                     stored or "",
-                    skeleton_id,
+                    create_skeleton_id,
                     character_type=character_type,
                     description=description,
                     tags=tags,
@@ -742,32 +768,50 @@ class CharacterScreen(QWidget):
                 )
                 message = f"Created '{character['name']}'."
                 new_id = character["id"]
-                # Seed default animation presets (incl. idle) for the new character
+
+                # Seed the standard animation presets. If a blueprint is selected,
+                # copy its marker mapping and IK animations (and skeleton+bone images)
+                # as an exact starting point. Otherwise fall back to marker/default marks.
                 try:
-                    presets = {
-                        "walk": {"speed": 0.07, "legAmplitude": 25, "armAmplitude": 18, "bobAmount": 12, "bobFrequency": 2, "mouthType": "normal", "browType": 1, "isTalking": False},
-                        "idle": {"speed": 0.03, "legAmplitude": 3, "armAmplitude": 5, "bobAmount": 4, "bobFrequency": 1, "mouthType": "normal", "browType": 1, "isTalking": False},
-                        "talking": {"speed": 0.03, "legAmplitude": 2, "armAmplitude": 8, "bobAmount": 3, "bobFrequency": 1, "mouthType": "normal", "browType": 2, "isTalking": True},
-                        "smile": {"speed": 0.03, "legAmplitude": 2, "armAmplitude": 6, "bobAmount": 3, "bobFrequency": 1, "mouthType": "smile", "browType": 3, "isTalking": False},
-                        "aggressive": {"speed": 0.05, "legAmplitude": 15, "armAmplitude": 12, "bobAmount": 6, "bobFrequency": 2, "mouthType": "aggressive", "browType": 4, "isTalking": True},
-                    }
-                    for aname, p in presets.items():
-                        database.create_character_animation(
-                            new_id, aname,
-                            speed=p["speed"], leg_amplitude=p["legAmplitude"],
-                            arm_amplitude=p["armAmplitude"], bob_amount=p["bobAmount"],
-                            bob_frequency=p["bobFrequency"],
-                            mouth_type=p["mouthType"], brow_type=p["browType"],
-                            is_talking=p["isTalking"],
-                        )
+                    seeded = seed_new_character_defaults(new_id, None, seed_marks=not bool(blueprint_id))
                 except Exception:
-                    pass
-                # Marker option: copy the chosen marker's marks to the character
-                if marker_id:
-                    copied = copy_marker_marks(marker_id, new_id)
+                    seeded = {"animations": 0, "marks": 0, "marker_id": None}
+
+                blueprint_summary = None
+                if blueprint_id:
+                    try:
+                        blueprint_summary = database.copy_blueprint_to_character(new_id, int(blueprint_id))
+                    except Exception as exc:
+                        blueprint_summary = {"error": str(exc)}
+
+                if blueprint_id and blueprint_summary and not blueprint_summary.get("error"):
+                    bp_name = self.drawer_blueprint.currentText()
                     message = (
-                        f"Created '{character['name']}' with {copied} mark(s) "
-                        f"from '{self.drawer_marker.currentText()}'."
+                        f"Created '{character['name']}' from blueprint '{bp_name}' "
+                        f"({blueprint_summary.get('bones', 0)} bones, "
+                        f"{blueprint_summary.get('marks', 0)} marks, "
+                        f"{blueprint_summary.get('animations', 0)} animations). "
+                        "Review in Skeleton / Mark / Animation tabs."
+                    )
+                elif blueprint_id and blueprint_summary and blueprint_summary.get("error"):
+                    message = (
+                        f"Created '{character['name']}', but blueprint copy failed: "
+                        f"{blueprint_summary['error']}"
+                    )
+                elif seeded["marks"]:
+                    marker_label = self.drawer_marker.currentText()
+                    if not marker_id:
+                        marker_row = (
+                            database.get_marker(seeded["marker_id"])
+                            if seeded.get("marker_id")
+                            else None
+                        )
+                        marker_label = (
+                            marker_row["name"] if marker_row else "default marker"
+                        )
+                    message = (
+                        f"Created '{character['name']}' with "
+                        f"{seeded['marks']} mark(s) from '{marker_label}'."
                     )
             else:
                 old = database.get_character(self._editing_id)

@@ -40,6 +40,10 @@ from PySide6.QtWidgets import (
 from screens.audio.audio_screen import INFO as AUDIO_INFO, AudioScreen
 from screens.background.background_screen import INFO as BACKGROUND_INFO, BackgroundScreen
 from screens.character.character_screen import INFO as CHARACTER_INFO, CharacterScreen
+from screens.character_blueprint.blueprint_screen import (
+    INFO as CHARACTER_BLUEPRINT_INFO,
+    CharacterBlueprintScreen,
+)
 from screens.marker.marker_screen import INFO as MARKER_INFO, MarkerScreen
 from screens.project.project_screen import INFO as PROJECT_INFO, ProjectScreen
 from screens.script.script_screen import INFO as SCRIPT_INFO, ScriptScreen
@@ -52,6 +56,7 @@ MODULES = [
     (*PROJECT_INFO, ProjectScreen),
     (*BACKGROUND_INFO, BackgroundScreen),
     (*CHARACTER_INFO, CharacterScreen),
+    (*CHARACTER_BLUEPRINT_INFO, CharacterBlueprintScreen),
     (*AUDIO_INFO, AudioScreen),
     (*SKELETON_MASTER_INFO, SkeletonMasterScreen),
     (*MARKER_INFO, MarkerScreen),

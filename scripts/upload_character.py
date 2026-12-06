@@ -25,6 +25,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import database  # noqa: E402  - project root must be on sys.path first
+from screens.character_details.defaults import (  # noqa: E402
+    seed_new_character_defaults,
+)
 
 # Windows consoles often default to a legacy code page (cp1252) that cannot
 # print non-ASCII file names — force UTF-8 so odd names can't crash the run.
@@ -210,9 +213,27 @@ def upload_multiple_characters(
     finally:
         conn.close()
 
+    # Give every new character the same defaults as the create-character
+    # drawer (animation presets + Mark-tab body parts) so bulk-uploaded
+    # characters are usable immediately instead of having an empty Mark tab.
+    seeded_animations = 0
+    seeded_marks = 0
+    for row in inserted_rows:
+        try:
+            seeded = seed_new_character_defaults(row["id"])
+        except Exception as exc:  # noqa: BLE001 - one bad row must not stop the rest
+            print(f"  ⚠ Defaults for '{row['name']}' failed: {exc}")
+            continue
+        seeded_animations += seeded["animations"]
+        seeded_marks += seeded["marks"]
+
     print(
         f"Done: {len(inserted_rows)} inserted, {skipped} skipped,"
         f" {reused} existing files reused."
+    )
+    print(
+        f"Defaults seeded: {seeded_animations} animation(s),"
+        f" {seeded_marks} mark(s)."
     )
     if skipped:
         sample = ", ".join(skipped_names)

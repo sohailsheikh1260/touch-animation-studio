@@ -120,6 +120,17 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS character_blueprints (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                image_path  TEXT NOT NULL DEFAULT '',
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            )
+            """
+        )
         conn.execute(_AUDIOS_TABLE_SQL)
         conn.execute(
             """
@@ -128,6 +139,7 @@ def init_db() -> None:
                 name        TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
                 image_path  TEXT NOT NULL DEFAULT '',
+                blueprint_id INTEGER DEFAULT NULL,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             )
@@ -181,6 +193,7 @@ def init_db() -> None:
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 name        TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
+                blueprint_id INTEGER DEFAULT NULL,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             )
@@ -272,6 +285,26 @@ def init_db() -> None:
         )
         conn.commit()
 
+        # Blueprint IK animations table
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blueprint_ik_animations (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                blueprint_id     INTEGER NOT NULL,
+                name             TEXT    NOT NULL DEFAULT 'My Animation',
+                anim_type        TEXT    NOT NULL DEFAULT 'Custom',
+                duration         REAL    NOT NULL DEFAULT 2.0,
+                fps              REAL    NOT NULL DEFAULT 30,
+                loop             INTEGER NOT NULL DEFAULT 1,
+                speed            REAL    NOT NULL DEFAULT 1.0,
+                payload          TEXT    NOT NULL DEFAULT '{}',
+                created_at       TEXT    NOT NULL,
+                updated_at       TEXT    NOT NULL,
+                FOREIGN KEY (blueprint_id) REFERENCES character_blueprints (id) ON DELETE CASCADE
+            )
+            """
+        )
+
         _migrate()
 
 
@@ -329,6 +362,9 @@ def _migrate() -> None:
             conn.execute(
                 "ALTER TABLE markers ADD COLUMN image_path TEXT NOT NULL DEFAULT ''"
             )
+        # markers: optional owning character blueprint
+        if marker_cols and "blueprint_id" not in marker_cols:
+            conn.execute("ALTER TABLE markers ADD COLUMN blueprint_id INTEGER")
 
         # clips: add track column for multi-row timelines
         clip_cols = [r["name"] for r in conn.execute("PRAGMA table_info(clips)").fetchall()]
@@ -571,6 +607,104 @@ def _migrate() -> None:
             )
             """
         )
+        # Blueprint skeleton bones: a blueprint stores its skeleton bones
+        # directly in this table (no separate skeleton template row).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blueprint_skeleton_bones (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                blueprint_id  INTEGER NOT NULL,
+                bone_name     TEXT    NOT NULL,
+                parent_name   TEXT    DEFAULT NULL,
+                x_offset      REAL    NOT NULL DEFAULT 0,
+                y_offset      REAL    NOT NULL DEFAULT 0,
+                length        REAL    NOT NULL DEFAULT 50,
+                angle         REAL    NOT NULL DEFAULT 0,
+                z_order       INTEGER NOT NULL DEFAULT 0,
+                is_locked     INTEGER NOT NULL DEFAULT 0,
+                created_at    TEXT    NOT NULL,
+                updated_at    TEXT    NOT NULL,
+                FOREIGN KEY (blueprint_id) REFERENCES character_blueprints (id) ON DELETE CASCADE
+            )
+            """
+        )
+        # Existing DBs: blueprint_skeleton_bones gained a lock flag after the
+        # table was first created.
+        bp_bone_cols = [
+            c[1] for c in conn.execute("PRAGMA table_info(blueprint_skeleton_bones)")
+        ]
+        if bp_bone_cols and "is_locked" not in bp_bone_cols:
+            conn.execute(
+                "ALTER TABLE blueprint_skeleton_bones"
+                " ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0"
+            )
+        # Blueprint bone images: multiple attached body-part images per
+        # blueprint bone, mirroring skeleton_bone_images.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blueprint_skeleton_bone_images (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                bone_id     INTEGER NOT NULL,
+                part_name   TEXT,
+                image_dx    REAL    NOT NULL DEFAULT 0,
+                image_dy    REAL    NOT NULL DEFAULT 0,
+                image_index INTEGER NOT NULL DEFAULT 0,
+                is_locked   INTEGER NOT NULL DEFAULT 0,
+                created_at  TEXT    NOT NULL,
+                updated_at  TEXT    NOT NULL,
+                FOREIGN KEY (bone_id) REFERENCES blueprint_skeleton_bones (id) ON DELETE CASCADE
+            )
+            """
+        )
+        # Blueprint marker parts: a blueprint's single marker stores its
+        # markup boxes directly here, scoped by blueprint id.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blueprint_marker_parts (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                blueprint_id  INTEGER NOT NULL,
+                part_name     TEXT    NOT NULL,
+                note          TEXT    NOT NULL DEFAULT '',
+                layer_index   INTEGER NOT NULL DEFAULT 0,
+                is_locked     INTEGER NOT NULL DEFAULT 0,
+                payload       TEXT    NOT NULL DEFAULT '{}',
+                created_at    TEXT    NOT NULL,
+                updated_at    TEXT    NOT NULL,
+                FOREIGN KEY (blueprint_id) REFERENCES character_blueprints (id) ON DELETE CASCADE
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blueprint_part_groups (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                blueprint_id  INTEGER NOT NULL,
+                group_name    TEXT    NOT NULL,
+                part_name     TEXT    NOT NULL,
+                sort_index    INTEGER NOT NULL DEFAULT 0,
+                created_at    TEXT    NOT NULL,
+                updated_at    TEXT    NOT NULL,
+                UNIQUE (blueprint_id, group_name, part_name),
+                FOREIGN KEY (blueprint_id) REFERENCES character_blueprints (id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS character_part_groups (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                character_id  INTEGER NOT NULL,
+                group_name    TEXT    NOT NULL,
+                part_name     TEXT    NOT NULL,
+                sort_index    INTEGER NOT NULL DEFAULT 0,
+                created_at    TEXT    NOT NULL,
+                updated_at    TEXT    NOT NULL,
+                UNIQUE (character_id, group_name, part_name),
+                FOREIGN KEY (character_id) REFERENCES characters (id) ON DELETE CASCADE
+            )
+            """
+        )
         # One-time migration: legacy bones stored a single attached image in
         # their own columns — copy it into the new table
         conn.execute(
@@ -686,6 +820,13 @@ def _migrate() -> None:
             conn.execute(
                 "ALTER TABLE backgrounds ADD COLUMN category TEXT NOT NULL DEFAULT ''"
             )
+
+        # skeletons: optional owning character blueprint
+        skeleton_cols = [
+            r["name"] for r in conn.execute("PRAGMA table_info(skeletons)").fetchall()
+        ]
+        if skeleton_cols and "blueprint_id" not in skeleton_cols:
+            conn.execute("ALTER TABLE skeletons ADD COLUMN blueprint_id INTEGER")
         conn.commit()
 
 
@@ -1707,6 +1848,208 @@ def delete_skeleton_bone(bone_id: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Blueprint skeleton bones CRUD
+#
+# A blueprint owns exactly one skeleton, stored directly as bones in
+# blueprint_skeleton_bones (no separate skeleton template row).
+# ---------------------------------------------------------------------------
+def list_blueprint_skeleton_bones(blueprint_id: int) -> list[sqlite3.Row]:
+    """List the bones of a blueprint's skeleton, ordered by z-order."""
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_skeleton_bones WHERE blueprint_id = ?"
+            " ORDER BY z_order, id",
+            (int(blueprint_id),),
+        ).fetchall()
+
+
+def get_blueprint_skeleton_bone(bone_id: int) -> sqlite3.Row | None:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_skeleton_bones WHERE id = ?", (int(bone_id),)
+        ).fetchone()
+
+
+def create_blueprint_skeleton_bone(
+    blueprint_id: int,
+    bone_name: str,
+    parent_name: str | None = None,
+    x_offset: float = 0.0,
+    y_offset: float = 0.0,
+    length: float = 50.0,
+    angle: float = 0.0,
+    z_order: int = 0,
+) -> sqlite3.Row:
+    """Add a bone to a blueprint's skeleton."""
+    bone_name = bone_name.strip()
+    if not bone_name:
+        raise ValueError("Bone name cannot be empty.")
+    now = _now()
+    with closing(get_connection()) as conn:
+        cur = conn.execute(
+            "INSERT INTO blueprint_skeleton_bones"
+            " (blueprint_id, bone_name, parent_name, x_offset, y_offset,"
+            "  length, angle, z_order, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(blueprint_id),
+                bone_name,
+                parent_name,
+                float(x_offset),
+                float(y_offset),
+                float(length),
+                float(angle),
+                int(z_order),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        return get_blueprint_skeleton_bone(cur.lastrowid)
+
+
+def update_blueprint_skeleton_bone(
+    bone_id: int,
+    bone_name: str,
+    parent_name: str | None = None,
+    x_offset: float = 0.0,
+    y_offset: float = 0.0,
+    length: float = 50.0,
+    angle: float = 0.0,
+    z_order: int = 0,
+) -> None:
+    bone_name = bone_name.strip()
+    if not bone_name:
+        raise ValueError("Bone name cannot be empty.")
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE blueprint_skeleton_bones SET bone_name = ?, parent_name = ?,"
+            " x_offset = ?, y_offset = ?, length = ?, angle = ?, z_order = ?,"
+            " updated_at = ? WHERE id = ?",
+            (
+                bone_name,
+                parent_name,
+                float(x_offset),
+                float(y_offset),
+                float(length),
+                float(angle),
+                int(z_order),
+                _now(),
+                int(bone_id),
+            ),
+        )
+        conn.commit()
+
+
+def delete_blueprint_skeleton_bone(bone_id: int) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_skeleton_bones WHERE id = ?", (int(bone_id),)
+        )
+        conn.commit()
+
+
+def set_blueprint_skeleton_bone_locked(bone_id: int, locked: bool) -> None:
+    """Lock/unlock a blueprint bone so it can't be dragged."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE blueprint_skeleton_bones SET is_locked = ?, updated_at = ?"
+            " WHERE id = ?",
+            (1 if locked else 0, _now(), int(bone_id)),
+        )
+        conn.commit()
+
+
+def list_blueprint_skeleton_bone_images(
+    bone_ids: list[int],
+) -> dict[int, list[sqlite3.Row]]:
+    """List attached images for the given blueprint bones, grouped by bone id."""
+    ids = [int(b) for b in bone_ids]
+    if not ids:
+        return {}
+    placeholders = ",".join("?" * len(ids))
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM blueprint_skeleton_bone_images"
+            f" WHERE bone_id IN ({placeholders})"
+            " ORDER BY bone_id, image_index, id",
+            ids,
+        ).fetchall()
+    grouped: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        grouped.setdefault(row["bone_id"], []).append(row)
+    return grouped
+
+
+def add_blueprint_skeleton_bone_image(
+    bone_id: int,
+    part_name: str | None = None,
+    image_dx: float = 0.0,
+    image_dy: float = 0.0,
+    image_index: int = 0,
+) -> sqlite3.Row:
+    """Attach a new image to a blueprint bone."""
+    now = _now()
+    with closing(get_connection()) as conn:
+        cur = conn.execute(
+            "INSERT INTO blueprint_skeleton_bone_images (bone_id, part_name,"
+            " image_dx, image_dy, image_index, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(bone_id),
+                part_name,
+                float(image_dx),
+                float(image_dy),
+                int(image_index),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        return conn.execute(
+            "SELECT * FROM blueprint_skeleton_bone_images WHERE id = ?",
+            (cur.lastrowid,),
+        ).fetchone()
+
+
+def update_blueprint_skeleton_bone_image(
+    image_id: int,
+    part_name: str | None,
+    image_dx: float = 0.0,
+    image_dy: float = 0.0,
+    image_index: int = 0,
+    is_locked: int = 0,
+) -> None:
+    """Update a blueprint bone image's part, offset, draw index and lock."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE blueprint_skeleton_bone_images SET part_name = ?,"
+            " image_dx = ?, image_dy = ?, image_index = ?, is_locked = ?,"
+            " updated_at = ? WHERE id = ?",
+            (
+                part_name,
+                float(image_dx),
+                float(image_dy),
+                int(image_index),
+                int(is_locked),
+                _now(),
+                int(image_id),
+            ),
+        )
+        conn.commit()
+
+
+def delete_blueprint_skeleton_bone_image(image_id: int) -> None:
+    """Remove an attached image from a blueprint bone."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_skeleton_bone_images WHERE id = ?",
+            (int(image_id),),
+        )
+        conn.commit()
+
+
+# ---------------------------------------------------------------------------
 # Character animations CRUD
 # ---------------------------------------------------------------------------
 def create_character_animation(
@@ -2352,7 +2695,12 @@ def count_audios() -> int:
 # ---------------------------------------------------------------------------
 
 
-def create_marker(name: str, description: str = "", image_path: str = "") -> sqlite3.Row:
+def create_marker(
+    name: str,
+    description: str = "",
+    image_path: str = "",
+    blueprint_id: int | None = None,
+) -> sqlite3.Row:
     """Create a marker. Raises ValueError if the name is taken/empty."""
     name = name.strip()
     if not name:
@@ -2361,9 +2709,17 @@ def create_marker(name: str, description: str = "", image_path: str = "") -> sql
     with closing(get_connection()) as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO markers (name, description, image_path, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (name, description.strip(), image_path.strip(), now, now),
+                "INSERT INTO markers"
+                " (name, description, image_path, blueprint_id, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    description.strip(),
+                    image_path.strip(),
+                    blueprint_id,
+                    now,
+                    now,
+                ),
             )
             conn.commit()
         except sqlite3.IntegrityError as exc:
@@ -2378,10 +2734,21 @@ def get_marker(marker_id: int) -> sqlite3.Row:
         ).fetchone()
 
 
-def list_markers() -> list[sqlite3.Row]:
+def list_markers(blueprint_id: int | None = None) -> list[sqlite3.Row]:
+    """List markers.
+
+    With no blueprint_id this returns the global markers (blueprint_id NULL);
+    pass a blueprint id to list the markers stored under that blueprint.
+    """
     with closing(get_connection()) as conn:
+        if blueprint_id is None:
+            return conn.execute(
+                "SELECT * FROM markers WHERE blueprint_id IS NULL"
+                " ORDER BY updated_at DESC"
+            ).fetchall()
         return conn.execute(
-            "SELECT * FROM markers ORDER BY updated_at DESC"
+            "SELECT * FROM markers WHERE blueprint_id = ? ORDER BY updated_at DESC",
+            (int(blueprint_id),),
         ).fetchall()
 
 
@@ -2432,6 +2799,122 @@ def delete_marker(marker_id: int) -> sqlite3.Row:
 def count_markers() -> int:
     with closing(get_connection()) as conn:
         row = conn.execute("SELECT COUNT(*) AS n FROM markers").fetchone()
+        return row["n"]
+
+
+# ---------------------------------------------------------------------------
+# Character Blueprints CRUD (simple name + image)
+# ---------------------------------------------------------------------------
+def create_character_blueprint(name: str, image_path: str = "") -> sqlite3.Row:
+    """Create a character blueprint. Raises ValueError if the name is taken/empty."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Character blueprint name cannot be empty.")
+    now = _now()
+    with closing(get_connection()) as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO character_blueprints (name, image_path, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?)",
+                (name, image_path.strip(), now, now),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                f"A character blueprint named '{name}' already exists."
+            ) from exc
+        return get_character_blueprint(cur.lastrowid)
+
+
+def get_character_blueprint(blueprint_id: int) -> sqlite3.Row | None:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM character_blueprints WHERE id = ?", (blueprint_id,)
+        ).fetchone()
+
+
+def list_character_blueprints() -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM character_blueprints ORDER BY updated_at DESC"
+        ).fetchall()
+
+
+def update_character_blueprint(
+    blueprint_id: int,
+    name: str,
+    image_path: str | None = None,
+) -> None:
+    """Update a character blueprint's name (and optionally its image).
+
+    Pass image_path=None to keep the current image, "" to clear it.
+    """
+    name = name.strip()
+    if not name:
+        raise ValueError("Character blueprint name cannot be empty.")
+    with closing(get_connection()) as conn:
+        try:
+            if image_path is None:
+                conn.execute(
+                    "UPDATE character_blueprints SET name = ?, updated_at = ?"
+                    " WHERE id = ?",
+                    (name, _now(), blueprint_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE character_blueprints SET name = ?, image_path = ?,"
+                    " updated_at = ? WHERE id = ?",
+                    (name, image_path.strip(), _now(), blueprint_id),
+                )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                f"A character blueprint named '{name}' already exists."
+            ) from exc
+
+
+def delete_character_blueprint(blueprint_id: int) -> sqlite3.Row | None:
+    """Delete a character blueprint and everything stored under it.
+
+    Its blueprint skeleton bones, skeleton templates (with their bones) and
+    markers (with their markup boxes) are removed too. Returns the deleted
+    blueprint row.
+    """
+    row = get_character_blueprint(blueprint_id)
+    if row is None:
+        return None
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_skeleton_bone_images WHERE bone_id IN"
+            " (SELECT id FROM blueprint_skeleton_bones WHERE blueprint_id = ?)",
+            (int(blueprint_id),),
+        )
+        conn.execute(
+            "DELETE FROM blueprint_skeleton_bones WHERE blueprint_id = ?",
+            (int(blueprint_id),),
+        )
+        conn.execute(
+            "DELETE FROM blueprint_marker_parts WHERE blueprint_id = ?",
+            (int(blueprint_id),),
+        )
+        conn.execute(
+            "DELETE FROM markers WHERE blueprint_id = ?", (int(blueprint_id),)
+        )
+        conn.execute(
+            "DELETE FROM skeletons WHERE blueprint_id = ?", (int(blueprint_id),)
+        )
+        conn.execute(
+            "DELETE FROM character_blueprints WHERE id = ?", (int(blueprint_id),)
+        )
+        conn.commit()
+    return row
+
+
+def count_character_blueprints() -> int:
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM character_blueprints"
+        ).fetchone()
         return row["n"]
 
 
@@ -2857,6 +3340,318 @@ def delete_marker_parts_by_marker(marker_id: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Blueprint marker parts (markup boxes) CRUD
+#
+# A blueprint owns exactly one marker, stored directly as markup boxes in
+# blueprint_marker_parts (no separate marker row needed).
+# ---------------------------------------------------------------------------
+
+
+def create_blueprint_marker_part(
+    blueprint_id: int,
+    part_name: str,
+    note: str = "",
+    payload: str = "{}",
+    layer_index: int | None = None,
+    is_locked: bool | None = None,
+) -> sqlite3.Row:
+    """Add a markup box for a blueprint's marker (name + JSON payload)."""
+    part_name = part_name.strip()
+    if not part_name:
+        raise ValueError("Part name cannot be empty.")
+    if layer_index is None:
+        try:
+            data = _json.loads(payload) if isinstance(payload, str) else payload
+            layer_index = int((data or {}).get("z", 0))
+        except (ValueError, TypeError):
+            layer_index = 0
+    if is_locked is None:
+        try:
+            data = _json.loads(payload) if isinstance(payload, str) else payload
+            is_locked = bool((data or {}).get("locked", False))
+        except (ValueError, TypeError):
+            is_locked = False
+    now = _now()
+    with closing(get_connection()) as conn:
+        cur = conn.execute(
+            "INSERT INTO blueprint_marker_parts (blueprint_id, part_name, note,"
+            " layer_index, is_locked, payload, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(blueprint_id), part_name, note.strip(), int(layer_index),
+                1 if is_locked else 0, str(payload), now, now,
+            ),
+        )
+        conn.commit()
+        return get_blueprint_marker_part(cur.lastrowid)
+
+
+def get_blueprint_marker_part(part_id: int) -> sqlite3.Row | None:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_marker_parts WHERE id = ?", (int(part_id),)
+        ).fetchone()
+
+
+def list_blueprint_marker_parts(blueprint_id: int) -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_marker_parts WHERE blueprint_id = ? ORDER BY id",
+            (int(blueprint_id),),
+        ).fetchall()
+
+# ---------------------------------------------------------------------------
+# Blueprint part groups (dynamic variant groups for animation switching)
+# ---------------------------------------------------------------------------
+
+def list_blueprint_part_groups(blueprint_id: int) -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_part_groups WHERE blueprint_id = ? ORDER BY group_name COLLATE NOCASE, sort_index, id",
+            (int(blueprint_id),),
+        ).fetchall()
+
+
+def list_blueprint_part_group_names(blueprint_id: int) -> list[str]:
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT group_name FROM blueprint_part_groups WHERE blueprint_id = ? ORDER BY group_name COLLATE NOCASE",
+            (int(blueprint_id),),
+        ).fetchall()
+    return [str(r["group_name"]) for r in rows]
+
+
+def replace_blueprint_part_group(blueprint_id: int, group_name: str, part_names: list[str]) -> None:
+    group_name = (group_name or "").strip()
+    if not group_name:
+        raise ValueError("Group name cannot be empty.")
+    seen = set()
+    clean: list[str] = []
+    for name in part_names or []:
+        n = str(name or "").strip()
+        if not n or n in seen:
+            continue
+        seen.add(n)
+        clean.append(n)
+    now = _now()
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_part_groups WHERE blueprint_id = ? AND group_name = ?",
+            (int(blueprint_id), group_name),
+        )
+        for i, part_name in enumerate(clean):
+            conn.execute(
+                "INSERT OR REPLACE INTO blueprint_part_groups (blueprint_id, group_name, part_name, sort_index, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (int(blueprint_id), group_name, part_name, i, now, now),
+            )
+        conn.commit()
+
+
+def delete_blueprint_part_group(blueprint_id: int, group_name: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_part_groups WHERE blueprint_id = ? AND group_name = ?",
+            (int(blueprint_id), (group_name or "").strip()),
+        )
+        conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Character part groups (copied from blueprint; used by animation)
+# ---------------------------------------------------------------------------
+
+def list_character_part_groups(character_id: int) -> list[sqlite3.Row]:
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM character_part_groups WHERE character_id = ? ORDER BY group_name COLLATE NOCASE, sort_index, id",
+            (int(character_id),),
+        ).fetchall()
+
+
+def replace_character_part_groups(character_id: int, groups: dict[str, list[str]]) -> None:
+    now = _now()
+    with closing(get_connection()) as conn:
+        conn.execute("DELETE FROM character_part_groups WHERE character_id = ?", (int(character_id),))
+        for group_name, part_names in (groups or {}).items():
+            g = str(group_name or "").strip()
+            if not g:
+                continue
+            seen = set()
+            idx = 0
+            for name in part_names or []:
+                n = str(name or "").strip()
+                if not n or n in seen:
+                    continue
+                seen.add(n)
+                conn.execute(
+                    "INSERT OR REPLACE INTO character_part_groups (character_id, group_name, part_name, sort_index, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (int(character_id), g, n, idx, now, now),
+                )
+                idx += 1
+        conn.commit()
+
+
+
+def update_blueprint_marker_part(
+    part_id: int,
+    part_name: str,
+    note: str = "",
+    payload: str = "{}",
+    layer_index: int | None = None,
+    is_locked: bool | None = None,
+) -> None:
+    """Update a blueprint marker box.
+
+    `layer_index` / `is_locked` are left unchanged when passed as None.
+    """
+    part_name = part_name.strip()
+    if not part_name:
+        raise ValueError("Part name cannot be empty.")
+    sets = ["part_name = ?", "note = ?", "payload = ?", "updated_at = ?"]
+    params: list = [part_name, note.strip(), str(payload), _now()]
+    if layer_index is not None:
+        sets.append("layer_index = ?")
+        params.append(max(0, int(layer_index)))
+    if is_locked is not None:
+        sets.append("is_locked = ?")
+        params.append(1 if is_locked else 0)
+    params.append(int(part_id))
+    with closing(get_connection()) as conn:
+        conn.execute(
+            f"UPDATE blueprint_marker_parts SET {', '.join(sets)} WHERE id = ?",
+            params,
+        )
+        conn.commit()
+
+
+def set_blueprint_marker_part_layer(part_id: int, layer_index: int) -> None:
+    """Set a blueprint marker box's draw-order index (clamped at 0)."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE blueprint_marker_parts SET layer_index = ?, updated_at = ?"
+            " WHERE id = ?",
+            (max(0, int(layer_index)), _now(), int(part_id)),
+        )
+        conn.commit()
+
+
+def bump_blueprint_marker_part_layer(part_id: int, delta: int) -> int | None:
+    """Shift a blueprint marker box's draw-order index; returns the new value."""
+    part = get_blueprint_marker_part(part_id)
+    if part is None:
+        return None
+    try:
+        current = int(part["layer_index"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        current = 0
+    new_layer = max(0, current + int(delta))
+    if new_layer != current:
+        set_blueprint_marker_part_layer(part_id, new_layer)
+    return new_layer
+
+
+def set_blueprint_marker_part_locked(part_id: int, locked: bool) -> None:
+    """Set a blueprint marker box's lock state."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "UPDATE blueprint_marker_parts SET is_locked = ?, updated_at = ?"
+            " WHERE id = ?",
+            (1 if locked else 0, _now(), int(part_id)),
+        )
+        conn.commit()
+
+
+def delete_blueprint_marker_part(part_id: int) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_marker_parts WHERE id = ?", (int(part_id),)
+        )
+        conn.commit()
+
+
+def bump_blueprint_marker_part_layer_by_name(
+    blueprint_id: int, part_name: str, delta: int
+) -> int | None:
+    """Shift a blueprint marker part's draw-order index by name.
+
+    Used by the Assembler tab, whose bone images reference parts by name.
+    Returns the new value, or None when no such part exists.
+    """
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT id, layer_index FROM blueprint_marker_parts"
+            " WHERE blueprint_id = ? AND part_name = ?",
+            (int(blueprint_id), str(part_name)),
+        ).fetchone()
+        if row is None:
+            return None
+        new_layer = max(0, int(row["layer_index"]) + int(delta))
+        conn.execute(
+            "UPDATE blueprint_marker_parts SET layer_index = ?, updated_at = ?"
+            " WHERE id = ?",
+            (new_layer, _now(), int(row["id"])),
+        )
+        conn.commit()
+    return new_layer
+
+
+def set_blueprint_marker_part_locked_by_name(
+    blueprint_id: int, part_name: str, locked: bool
+) -> bool:
+    """Set a blueprint marker part's unified lock state by name.
+
+    Returns False when no such part exists.
+    """
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT id FROM blueprint_marker_parts"
+            " WHERE blueprint_id = ? AND part_name = ?",
+            (int(blueprint_id), str(part_name)),
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "UPDATE blueprint_marker_parts SET is_locked = ?, updated_at = ?"
+            " WHERE id = ?",
+            (1 if locked else 0, _now(), int(row["id"])),
+        )
+        conn.commit()
+    return True
+
+
+def set_blueprint_marker_part_visible_by_name(
+    blueprint_id: int, part_name: str, visible: bool
+) -> bool:
+    """Set a blueprint marker part's hide/show flag (payload "visible").
+
+    All other payload keys (geometry etc.) are preserved.
+    Returns False when no such part exists.
+    """
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT id, payload FROM blueprint_marker_parts"
+            " WHERE blueprint_id = ? AND part_name = ?",
+            (int(blueprint_id), str(part_name)),
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            data = _json.loads(row["payload"] or "{}") or {}
+        except (ValueError, TypeError):
+            data = {}
+        data["visible"] = bool(visible)
+        conn.execute(
+            "UPDATE blueprint_marker_parts SET payload = ?, updated_at = ?"
+            " WHERE id = ?",
+            (_json.dumps(data), _now(), int(row["id"])),
+        )
+        conn.commit()
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Skeletons CRUD (simple name-based)
 # ---------------------------------------------------------------------------
 
@@ -2884,10 +3679,17 @@ DEFAULT_BONES = [
 ]
 
 
-def create_skeleton(name: str, description: str = "", with_default_bones: bool = True) -> sqlite3.Row:
+def create_skeleton(
+    name: str,
+    description: str = "",
+    with_default_bones: bool = True,
+    blueprint_id: int | None = None,
+) -> sqlite3.Row:
     """Create a skeleton. Raises ValueError if the name is taken/empty.
-    
-    If with_default_bones is True (default), creates a standard humanoid bone hierarchy.
+
+    If with_default_bones is True (default), creates a standard humanoid bone
+    hierarchy. Pass blueprint_id to store the skeleton under a character
+    blueprint.
     """
     name = name.strip()
     if not name:
@@ -2896,9 +3698,10 @@ def create_skeleton(name: str, description: str = "", with_default_bones: bool =
     with closing(get_connection()) as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO skeletons (name, description, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?)",
-                (name, description.strip(), now, now),
+                "INSERT INTO skeletons"
+                " (name, description, blueprint_id, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (name, description.strip(), blueprint_id, now, now),
             )
             skeleton_id = cur.lastrowid
             conn.commit()
@@ -2925,10 +3728,21 @@ def get_skeleton(skeleton_id: int) -> sqlite3.Row:
         ).fetchone()
 
 
-def list_skeletons() -> list[sqlite3.Row]:
+def list_skeletons(blueprint_id: int | None = None) -> list[sqlite3.Row]:
+    """List skeletons.
+
+    With no blueprint_id this returns the global skeletons (blueprint_id NULL);
+    pass a blueprint id to list the skeletons stored under that blueprint.
+    """
     with closing(get_connection()) as conn:
+        if blueprint_id is None:
+            return conn.execute(
+                "SELECT * FROM skeletons WHERE blueprint_id IS NULL"
+                " ORDER BY updated_at DESC"
+            ).fetchall()
         return conn.execute(
-            "SELECT * FROM skeletons ORDER BY updated_at DESC"
+            "SELECT * FROM skeletons WHERE blueprint_id = ? ORDER BY updated_at DESC",
+            (int(blueprint_id),),
         ).fetchall()
 
 
@@ -3075,3 +3889,340 @@ def count_character_masks() -> int:
     with closing(get_connection()) as conn:
         row = conn.execute("SELECT COUNT(*) AS n FROM character_masks").fetchone()
         return row["n"]
+
+
+# ---------------------------------------------------------------------------
+# Blueprint IK animations CRUD (keyframe animations for the blueprint Animation tab)
+# ---------------------------------------------------------------------------
+def create_blueprint_ik_animation(
+    blueprint_id: int,
+    name: str = "My Animation",
+    anim_type: str = "Custom",
+    duration: float = 2.0,
+    fps: float = 30.0,
+    loop: bool = True,
+    speed: float = 1.0,
+    payload: dict | list | None = None,
+) -> int:
+    """Create a keyframe animation for a blueprint and return its id."""
+    now = _now()
+    with closing(get_connection()) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO blueprint_ik_animations
+                (blueprint_id, name, anim_type, duration, fps, loop, speed,
+                 payload, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(blueprint_id),
+                str(name),
+                str(anim_type),
+                float(duration),
+                float(fps),
+                1 if loop else 0,
+                float(speed),
+                _json.dumps(payload if payload is not None else {}),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        return int(cursor.lastrowid)
+
+
+def get_blueprint_ik_animation(animation_id: int) -> sqlite3.Row | None:
+    """Return one blueprint IK animation row, or None."""
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT * FROM blueprint_ik_animations WHERE id = ?",
+            (int(animation_id),),
+        ).fetchone()
+
+
+def list_blueprint_ik_animations(blueprint_id: int) -> list[sqlite3.Row]:
+    """All blueprint IK animations, oldest first."""
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            """
+            SELECT * FROM blueprint_ik_animations
+            WHERE blueprint_id = ?
+            ORDER BY id
+            """,
+            (int(blueprint_id),),
+        ).fetchall()
+
+def copy_blueprint_to_character(character_id: int, blueprint_id: int) -> dict:
+    """Copy a blueprint's skeleton, marker mapping, and IK animations onto a character.
+
+    This creates a fresh character-owned skeleton (with bone-attached images) and
+    copies the blueprint's marker parts and animations so the result is a full,
+    independent copy. Returns a summary dict.
+    """
+    character_id = int(character_id)
+    blueprint_id = int(blueprint_id)
+    result = {"skeleton_id": None, "bones": 0, "images": 0, "marks": 0, "animations": 0}
+
+    bp = get_character_blueprint(blueprint_id)
+    if bp is None:
+        raise ValueError("Blueprint not found.")
+
+    ch = get_character(character_id)
+    if ch is None:
+        raise ValueError("Character not found.")
+
+    # 1) Skeleton + bone-attached images (copy as character-owned bones)
+    bp_bones = list_blueprint_skeleton_bones(blueprint_id)
+    if bp_bones:
+        bone_id_map: dict[int, int] = {}
+        now = _now()
+        with closing(get_connection()) as conn:
+            # replace any existing character-owned bones (fresh blueprint copy)
+            conn.execute("DELETE FROM skeleton_bones WHERE character_id = ?", (character_id,))
+            bone_cols = {r[1] for r in conn.execute("PRAGMA table_info(skeleton_bones)").fetchall()}
+            for b in bp_bones:
+                if "is_locked" in bone_cols:
+                    cur = conn.execute(
+                        "INSERT INTO skeleton_bones (character_id, bone_name, parent_name, x_offset, y_offset, length, angle, z_order, is_locked, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            character_id,
+                            b["bone_name"],
+                            b["parent_name"],
+                            float(b["x_offset"] or 0.0),
+                            float(b["y_offset"] or 0.0),
+                            float(b["length"] or 0.0),
+                            float(b["angle"] or 0.0),
+                            int(b["z_order"] or 0),
+                            int(b["is_locked"] or 0) if "is_locked" in b.keys() else 0,
+                            now,
+                            now,
+                        ),
+                    )
+                else:
+                    cur = conn.execute(
+                        "INSERT INTO skeleton_bones (character_id, bone_name, parent_name, x_offset, y_offset, length, angle, z_order, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            character_id,
+                            b["bone_name"],
+                            b["parent_name"],
+                            float(b["x_offset"] or 0.0),
+                            float(b["y_offset"] or 0.0),
+                            float(b["length"] or 0.0),
+                            float(b["angle"] or 0.0),
+                            int(b["z_order"] or 0),
+                            now,
+                            now,
+                        ),
+                    )
+                bone_id_map[int(b["id"])] = int(cur.lastrowid)
+                result["bones"] += 1
+
+            # copy bone-attached images
+            bp_images = list_blueprint_skeleton_bone_images(list(bone_id_map.keys()))
+            img_cols = {r[1] for r in conn.execute("PRAGMA table_info(skeleton_bone_images)").fetchall()}
+            for old_bone_id, imgs in bp_images.items():
+                new_bone_id = bone_id_map.get(int(old_bone_id))
+                if not new_bone_id:
+                    continue
+                for img in imgs:
+                    if "is_locked" in img_cols:
+                        conn.execute(
+                            "INSERT INTO skeleton_bone_images (bone_id, part_name, image_dx, image_dy, image_index, is_locked, created_at, updated_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                new_bone_id,
+                                img["part_name"],
+                                float(img["image_dx"] or 0.0),
+                                float(img["image_dy"] or 0.0),
+                                int(img["image_index"] or 0),
+                                int(img["is_locked"] or 0) if "is_locked" in img.keys() else 0,
+                                now,
+                                now,
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO skeleton_bone_images (bone_id, part_name, image_dx, image_dy, image_index, created_at, updated_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                new_bone_id,
+                                img["part_name"],
+                                float(img["image_dx"] or 0.0),
+                                float(img["image_dy"] or 0.0),
+                                int(img["image_index"] or 0),
+                                now,
+                                now,
+                            ),
+                        )
+                    result["images"] += 1
+            conn.commit()
+
+        # blueprint was copied as character-owned bones; no skeleton template link needed
+        with closing(get_connection()) as conn:
+            conn.execute(
+                "UPDATE characters SET skeleton_id = NULL, updated_at = ? WHERE id = ?",
+                (_now(), character_id),
+            )
+            conn.commit()
+        result["skeleton_id"] = None
+
+    # 2) Marker/mapping parts (blueprint marker parts -> character parts)
+    # Scale boxes from blueprint image size to character image size when possible.
+    src_size = (0, 0)
+    dst_size = (0, 0)
+    try:
+        from PySide6.QtGui import QImageReader
+        from screens.character_blueprint import image_store as _bp_store
+        from screens.character import image_store as _ch_store
+        bp_img = str(bp["image_path"] or "")
+        ch_img = str(ch["image_path"] or "")
+        if bp_img:
+            bp_path = _bp_store.absolute_path(bp_img)
+            if bp_path.is_file():
+                sz = QImageReader(str(bp_path)).size()
+                if sz.isValid():
+                    src_size = (int(sz.width()), int(sz.height()))
+        if ch_img:
+            ch_path = _ch_store.absolute_path(ch_img)
+            if ch_path.is_file():
+                sz = QImageReader(str(ch_path)).size()
+                if sz.isValid():
+                    dst_size = (int(sz.width()), int(sz.height()))
+    except Exception:
+        src_size = (0, 0)
+        dst_size = (0, 0)
+
+    def _scale_payload(payload_str: str) -> str:
+        if not (src_size[0] > 0 and src_size[1] > 0 and dst_size[0] > 0 and dst_size[1] > 0):
+            return payload_str or "{}"
+        if src_size == dst_size:
+            return payload_str or "{}"
+        try:
+            data = _json.loads(payload_str or "{}")
+        except Exception:
+            return payload_str or "{}"
+        if not isinstance(data, dict):
+            return payload_str or "{}"
+        sx = dst_size[0] / src_size[0]
+        sy = dst_size[1] / src_size[1]
+        out = dict(data)
+        for key in ("x", "left", "width", "w"):
+            if key in out:
+                try:
+                    out[key] = float(out[key]) * sx
+                except Exception:
+                    pass
+        for key in ("y", "top", "height", "h"):
+            if key in out:
+                try:
+                    out[key] = float(out[key]) * sy
+                except Exception:
+                    pass
+        return _json.dumps(out)
+
+    existing_parts = {p["part_name"] for p in list_character_parts(character_id)}
+    for part in list_blueprint_marker_parts(blueprint_id):
+        name = part["part_name"]
+        if name in existing_parts:
+            continue
+        existing_parts.add(name)
+        create_character_part(
+            character_id,
+            name,
+            part["note"] or "",
+            _scale_payload(part["payload"] or "{}"),
+            layer_index=int(part["layer_index"] or 0) if "layer_index" in part.keys() else None,
+            is_locked=bool(part["is_locked"] or 0) if "is_locked" in part.keys() else None,
+        )
+        result["marks"] += 1
+
+
+    # 2b) Part groups (dynamic animation variant groups)
+    try:
+        bp_groups_rows = list_blueprint_part_groups(blueprint_id)
+        groups: dict[str, list[str]] = {}
+        for r in bp_groups_rows:
+            g = str(r["group_name"] or "").strip()
+            pn = str(r["part_name"] or "").strip()
+            if not g or not pn:
+                continue
+            groups.setdefault(g, []).append(pn)
+        replace_character_part_groups(character_id, groups)
+        result["part_groups"] = len(groups)
+    except Exception:
+        # Non-fatal; animation can still fall back to built-in detection.
+        result["part_groups"] = 0
+    # 3) IK animations (blueprint -> character)
+    for anim in list_blueprint_ik_animations(blueprint_id):
+        create_character_ik_animation(
+            character_id,
+            name=anim["name"] or "My Animation",
+            anim_type=anim["anim_type"] or "Custom",
+            duration=float(anim["duration"] or 2.0),
+            fps=float(anim["fps"] or 30.0),
+            loop=bool(anim["loop"] or 0),
+            speed=float(anim["speed"] or 1.0),
+            payload=_json.loads(anim["payload"] or "{}"),
+        )
+        result["animations"] += 1
+
+    return result
+
+
+def update_blueprint_ik_animation(
+    animation_id: int,
+    name: str,
+    anim_type: str,
+    duration: float,
+    fps: float,
+    loop: bool,
+    speed: float,
+    payload: dict | list | None = None,
+) -> None:
+    """Update a blueprint IK animation's settings and keyframe payload."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            """
+            UPDATE blueprint_ik_animations
+            SET name = ?, anim_type = ?, duration = ?, fps = ?, loop = ?,
+                speed = ?, payload = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                str(name),
+                str(anim_type),
+                float(duration),
+                float(fps),
+                1 if loop else 0,
+                float(speed),
+                _json.dumps(payload if payload is not None else {}),
+                _now(),
+                int(animation_id),
+            ),
+        )
+        conn.commit()
+
+
+def delete_blueprint_ik_animation(animation_id: int) -> None:
+    """Delete a blueprint IK animation row."""
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "DELETE FROM blueprint_ik_animations WHERE id = ?", (int(animation_id),)
+        )
+        conn.commit()
+
+
+def count_blueprint_ik_animations(blueprint_id: int | None = None) -> int:
+    with closing(get_connection()) as conn:
+        if blueprint_id is None:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM blueprint_ik_animations"
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM blueprint_ik_animations WHERE blueprint_id = ?",
+                (int(blueprint_id),),
+            ).fetchone()
+        return int(row["n"])

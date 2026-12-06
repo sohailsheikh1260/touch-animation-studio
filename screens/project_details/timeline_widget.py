@@ -1,8 +1,8 @@
-"""Custom-painted timeline widget (ruler, tracks, clips, playhead)."""
+"""Custom-painted timeline widget (ruler, scene overview, tracks, clips, playhead)."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from screens.project_details.clip import Clip
 from screens.theme import MUTED
@@ -40,9 +40,25 @@ class TimelineWidget(QWidget):
 
     RULER_H = 22
     TRACK_H = 40
+    SCENE_LANE_H = 42
     PXS = 40  # pixels per second
     EDGE_GRAB_PX = 7  # grab zone at clip edges
+    SCENE_EDGE_GRAB_PX = 10  # wider grab zone for scene start/end handles
     MIN_CLIP_SEC = 0.5
+    MIN_SCENE_SEC = 0.5
+
+    # Scene blocks cycle through these colours so neighbouring scenes are
+    # easy to tell apart at a glance.
+    SCENE_COLORS = (
+        "#0e7490",
+        "#7c3aed",
+        "#b45309",
+        "#15803d",
+        "#be123c",
+        "#4338ca",
+        "#a16207",
+        "#0f766e",
+    )
 
     def __init__(self, on_seek) -> None:
         super().__init__()
@@ -55,16 +71,28 @@ class TimelineWidget(QWidget):
         self.selected_uid: int | None = None
         self.selected_track: int | None = None  # scene track currently selected
         self.playhead = 0.0
+        # Script scenes shown on a dedicated lane above the asset tracks.
+        # Each item: {"id": int, "name": str, "start": float, "end": float}
+        self.scene_ranges: list[dict] = []
+        self.selected_scene_id: int | None = None
+        # callable(scene_id, start, end): fired when a scene block is moved
+        # or resized, so the project editor can persist the new range.
+        self.on_scene_range_change = None
         # Collapsed mode: show only the selected timeline row instead of
         # every track (ruler + one row). Wired by the project editor.
         self.show_selected_only = False
 
         # Drag state
-        self._drag_mode: str | None = None  # "move" | "left" | "right"
+        self._drag_mode: str | None = None  # move|left|right|scene_move|scene_left|scene_right
         self._drag_clip: Clip | None = None
+        self._drag_scene: dict | None = None
         self._press_x = 0.0
         self._orig_start = 0.0
         self._orig_duration = 0.0
+        self._orig_scene_start = 0.0
+        self._orig_scene_end = 0.0
+        self._scene_left_bound = 0.0
+        self._scene_right_bound = float("inf")
 
         # Optional callbacks (wired by the project editor):
         self.on_play_toggle = None      # callable(): Space toggles playback
@@ -88,14 +116,125 @@ class TimelineWidget(QWidget):
         self.setMouseTracking(True)
 
     def desired_height(self) -> int:
-        """Height needed for the ruler + the visible rows (+ small tail).
+        """Height needed for the ruler + scene lanes + visible rows (+ tail).
 
-        With ``show_selected_only`` only the selected row is shown, so the
-        collapsed timeline takes a single row height. The audio track only
-        exists when there are audio clips; an empty audio lane takes no
-        row at all.
+        With ``show_selected_only`` only the selected asset row is shown, so
+        the collapsed timeline keeps a single asset row (the scene overview
+        lane stays visible because it is not an asset track).
         """
-        return self.RULER_H + self.TRACK_H * len(self._visible_rows()) + 12
+        return (
+            self.RULER_H
+            + self.SCENE_LANE_H * self.scene_lane_count()
+            + self.TRACK_H * len(self._visible_rows())
+            + 12
+        )
+
+    # --------------------------------------------------------- scene lanes
+    def set_scene_ranges(self, scenes: list[dict]) -> None:
+        """Replace the script scenes shown on the dedicated overview lane."""
+        cleaned: list[dict] = []
+        for scene in scenes:
+            try:
+                start = float(scene.get("start", 0.0))
+                end = float(scene.get("end", start))
+            except (TypeError, ValueError):
+                continue
+            start = max(0.0, start)
+            if end <= start:
+                end = start + self.MIN_SCENE_SEC
+            cleaned.append(
+                {
+                    "id": scene.get("id"),
+                    "name": str(scene.get("name") or "Scene"),
+                    "start": start,
+                    "end": end,
+                }
+            )
+        cleaned.sort(key=lambda s: (s["start"], s["end"]))
+        self.scene_ranges = cleaned
+        if self.selected_scene_id not in {
+            scene.get("id") for scene in self.scene_ranges
+        }:
+            self.selected_scene_id = None
+        self._refresh_size()
+
+    def _scene_lanes(self) -> list[list[dict]]:
+        """Pack scene blocks into lanes; overlapping scenes get extra rows.
+
+        Scenes normally never overlap (the editor enforces that), so this
+        yields a single row. Legacy overlapping scenes are stacked instead
+        of being drawn on top of each other.
+        """
+        lanes: list[list[dict]] = []
+        lane_ends: list[float] = []
+        for scene in self.scene_ranges:
+            start = float(scene["start"])
+            end = float(scene["end"])
+            for index, lane_end in enumerate(lane_ends):
+                if start >= lane_end - 1e-6:
+                    lanes[index].append(scene)
+                    lane_ends[index] = end
+                    break
+            else:
+                lanes.append([scene])
+                lane_ends.append(end)
+        return lanes
+
+    def scene_lane_count(self) -> int:
+        return len(self._scene_lanes()) if self.scene_ranges else 0
+
+    def _scene_area_top(self) -> float:
+        return float(self.RULER_H)
+
+    def _tracks_top(self) -> float:
+        return float(self.RULER_H + self.SCENE_LANE_H * self.scene_lane_count())
+
+    def _scene_at(self, y: float, t: float) -> dict | None:
+        """Scene block under (y, t) on the scene overview lane."""
+        if not self.scene_ranges:
+            return None
+        rel = y - self._scene_area_top()
+        if rel < 0:
+            return None
+        lane_index = int(rel // self.SCENE_LANE_H)
+        lanes = self._scene_lanes()
+        if lane_index < 0 or lane_index >= len(lanes):
+            return None
+        for scene in lanes[lane_index]:
+            if float(scene["start"]) <= t < float(scene["end"]):
+                return scene
+        return None
+
+    def _collect_scene_snap_points(self, exclude: dict | None) -> list[float]:
+        points = {0.0}
+        for scene in self.scene_ranges:
+            if scene is exclude:
+                continue
+            points.add(float(scene["start"]))
+            points.add(float(scene["end"]))
+        return sorted(points)
+
+    def _scene_bounds(self, scene: dict) -> tuple[float, float]:
+        """Free start/end limits for ``scene``.
+
+        Neighbouring scenes may touch exactly (A ends at 6s, B can start at
+        6s) but must never overlap. The block may not be moved/resized past
+        the neighbouring scene's boundary.
+        """
+        start = float(scene["start"])
+        end = float(scene["end"])
+        left = 0.0
+        right = float("inf")
+        for other in self.scene_ranges:
+            if other is scene:
+                continue
+            o_start = float(other["start"])
+            o_end = float(other["end"])
+            if o_end <= start + 1e-6:
+                left = max(left, o_end)
+            elif o_start >= end - 1e-6:
+                right = min(right, o_start)
+        return left, right
 
     def _all_rows(self) -> list[tuple[str, int | None]]:
         """Every timeline row as painted, in top-to-bottom order:
@@ -136,6 +275,7 @@ class TimelineWidget(QWidget):
     def content_width(self) -> int:
         end = max(
             [c.start + c.duration for c in self.scene_clips + self.audio_clips]
+            + [float(scene["end"]) for scene in self.scene_ranges]
             + [self.playhead, 8]
         )
         # +4 s empty tail so the ruler always extends past the last clip
@@ -230,9 +370,9 @@ class TimelineWidget(QWidget):
     def _update_playhead_overlay(self) -> None:
         """Position the overlay strip for the current playhead time."""
         rows = self._visible_rows()
-        height = self.RULER_H + self.TRACK_H * len(rows)
+        height = self._tracks_top() + self.TRACK_H * len(rows)
         px = int(self.playhead * self.PXS)
-        self._playhead_overlay.setGeometry(max(0, px - 5), 0, 10, height)
+        self._playhead_overlay.setGeometry(max(0, px - 5), 0, 10, int(height))
         self._playhead_overlay.raise_()
 
     def set_playhead(self, t: float) -> None:
@@ -336,7 +476,7 @@ class TimelineWidget(QWidget):
     def _row_at_y(self, y: float):
         """The visible (kind, index) row under y — None beyond the last row."""
         rows = self._visible_rows()
-        idx = int((y - self.RULER_H) // self.TRACK_H)
+        idx = int((y - self._tracks_top()) // self.TRACK_H)
         if idx < 0 or idx >= len(rows):
             return None
         return rows[idx]
@@ -382,6 +522,36 @@ class TimelineWidget(QWidget):
             return
 
         t = x / self.PXS
+        # ---- Scene overview lane (script scenes) ----
+        if y < self._tracks_top():
+            scene = self._scene_at(y, t)
+            self.selected_scene_id = scene.get("id") if scene is not None else None
+            self.selected_uid = None
+            if scene is not None:
+                px_edge = self.SCENE_EDGE_GRAB_PX / self.PXS
+                if t <= scene["start"] + px_edge:
+                    edge = "left"
+                elif t >= scene["end"] - px_edge:
+                    edge = "right"
+                else:
+                    edge = None
+                self._drag_mode = f"scene_{edge or 'move'}"
+                self._drag_scene = scene
+                self._press_x = x
+                self._orig_scene_start = float(scene["start"])
+                self._orig_scene_end = float(scene["end"])
+                (
+                    self._scene_left_bound,
+                    self._scene_right_bound,
+                ) = self._scene_bounds(scene)
+                self._snap_points = self._collect_scene_snap_points(scene)
+                self.setCursor(
+                    Qt.SizeHorCursor if edge else Qt.ClosedHandCursor
+                )
+            self.update()
+            self._emit_selection(prev_selection)
+            return
+
         clip = self._clip_at(y, t)
         self.setFocus(Qt.MouseFocusReason)
         if clip is not None:
@@ -409,7 +579,42 @@ class TimelineWidget(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         x, y = event.position().x(), event.position().y()
 
-        # ---- Dragging in progress ----
+        # ---- Dragging a scene block on the overview lane ----
+        if self._drag_mode and self._drag_scene is not None:
+            delta_t = (x - self._press_x) / self.PXS
+            scene = self._drag_scene
+            duration = self._orig_scene_end - self._orig_scene_start
+            if self._drag_mode == "scene_move":
+                raw = max(0.0, self._orig_scene_start + delta_t)
+                new_start = max(self._snap(raw), self._scene_left_bound)
+                if self._scene_right_bound != float("inf"):
+                    new_start = min(
+                        new_start, self._scene_right_bound - duration
+                    )
+                new_start = max(self._scene_left_bound, new_start)
+                scene["start"] = new_start
+                scene["end"] = new_start + duration
+            elif self._drag_mode == "scene_left":
+                raw = self._snap(self._orig_scene_start + delta_t)
+                new_start = min(
+                    max(raw, self._scene_left_bound),
+                    self._orig_scene_end - self.MIN_SCENE_SEC,
+                )
+                scene["start"] = new_start
+                scene["end"] = self._orig_scene_end
+            else:  # scene_right
+                raw = self._snap(self._orig_scene_end + delta_t)
+                new_end = max(
+                    raw, self._orig_scene_start + self.MIN_SCENE_SEC
+                )
+                if self._scene_right_bound != float("inf"):
+                    new_end = min(new_end, self._scene_right_bound)
+                scene["end"] = new_end
+                scene["start"] = self._orig_scene_start
+            self.update()
+            return
+
+        # ---- Dragging a clip in progress ----
         if self._drag_mode and self._drag_clip is not None:
             delta_t = (x - self._press_x) / self.PXS
             clip = self._drag_clip
@@ -440,6 +645,22 @@ class TimelineWidget(QWidget):
         # ---- Hover feedback (no drag) — repaint only when it changes ----
         if not self._drag_mode:
             t = x / self.PXS
+            if y < self._tracks_top():
+                scene = self._scene_at(y, t)
+                if scene is not None:
+                    px_edge = self.SCENE_EDGE_GRAB_PX / self.PXS
+                    at_edge = (
+                        t <= scene["start"] + px_edge
+                        or t >= scene["end"] - px_edge
+                    )
+                    self.setCursor(
+                        Qt.SizeHorCursor if at_edge else Qt.OpenHandCursor
+                    )
+                elif 0 <= y <= self.RULER_H:
+                    self.setCursor(Qt.PointingHandCursor)
+                else:
+                    self.setCursor(Qt.ArrowCursor)
+                return
             clip = self._clip_at(y, t)
             edge = self._edge_kind_at(clip, t) if clip is not None else None
             cursor_key: tuple | bool | None = (
@@ -458,11 +679,25 @@ class TimelineWidget(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         if self._drag_mode:
+            scene = self._drag_scene
             self._drag_mode = None
+            self._drag_scene = None
             self._press_x = 0.0
             self._snap_points = []
             self.setCursor(Qt.OpenHandCursor)
             self.update()
+            if scene is not None:
+                # Scene moves are persisted through their own callback so the
+                # linked script and project clips stay in step. Calling the
+                # generic drag-end handler here would save the stale clip
+                # layout first and overwrite the move.
+                if callable(self.on_scene_range_change):
+                    self.on_scene_range_change(
+                        scene.get("id"),
+                        float(scene["start"]),
+                        float(scene["end"]),
+                    )
+                return
             if callable(self.on_drag_end):
                 # Persist the final clip positions right away (not only
                 # at the end of a debounce window).
@@ -470,6 +705,24 @@ class TimelineWidget(QWidget):
             return
         self._hover_key = None
         self.update()
+
+    def event(self, event) -> bool:
+        """Show exact scene timing on hover, even on very narrow blocks."""
+        if event.type() == QEvent.ToolTip:
+            pos = event.pos()
+            scene = self._scene_at(pos.y(), pos.x() / self.PXS)
+            if scene is not None:
+                start = float(scene["start"])
+                end = float(scene["end"])
+                QToolTip.showText(
+                    event.globalPos(),
+                    f"🎬 {scene['name']}\n"
+                    f"Start: {start:.2f}s   End: {end:.2f}s\n"
+                    f"Duration: {end - start:.2f}s",
+                    self,
+                )
+                return True
+        return super().event(event)
 
     # ------------------------------------------------------------ paint
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt naming)
@@ -491,16 +744,134 @@ class TimelineWidget(QWidget):
             painter.drawLine(x, self.RULER_H - 6, x, self.RULER_H)
             painter.drawText(x + 3, 14, f"{sec}s")
 
+        # ---- Scene overview lane (script scenes) ----
+        scene_lanes = self._scene_lanes()
+        for lane_index, lane in enumerate(scene_lanes):
+            lane_y = self.RULER_H + lane_index * self.SCENE_LANE_H
+            painter.fillRect(
+                0,
+                lane_y,
+                w,
+                self.SCENE_LANE_H,
+                QColor("#0b2236" if lane_index % 2 == 0 else "#0d2a42"),
+            )
+            painter.setPen(QPen(QColor("#1e3a5f")))
+            painter.drawLine(
+                0, lane_y + self.SCENE_LANE_H, w, lane_y + self.SCENE_LANE_H
+            )
+            for scene in lane:
+                start = float(scene["start"])
+                end = float(scene["end"])
+                x = int(start * self.PXS)
+                cw = max(10, int((end - start) * self.PXS) - 2)
+                try:
+                    color_index = abs(int(scene.get("id") or 0)) % len(
+                        self.SCENE_COLORS
+                    )
+                except (TypeError, ValueError):
+                    color_index = 0
+                block = QColor(self.SCENE_COLORS[color_index])
+                selected = scene.get("id") == self.selected_scene_id
+                if selected:
+                    block = block.lighter(135)
+                painter.setBrush(block)
+                painter.setPen(
+                    QPen(
+                        QColor("#fde047") if selected else QColor("#cbd5e1"),
+                        2 if selected else 1,
+                    )
+                )
+                painter.drawRoundedRect(
+                    x + 1,
+                    lane_y + 6,
+                    cw,
+                    self.SCENE_LANE_H - 12,
+                    7,
+                    7,
+                )
+                # Visible left/right stretch handles: drag an edge to change
+                # the scene's start or end without moving the whole block.
+                if cw >= 22:
+                    handle_h = max(8, self.SCENE_LANE_H - 22)
+                    handle_y = lane_y + (self.SCENE_LANE_H - handle_h) // 2
+                    handle_color = QColor("#f8fafc")
+                    handle_color.setAlpha(150)
+                    painter.setBrush(handle_color)
+                    painter.setPen(Qt.NoPen)
+                    painter.drawRoundedRect(
+                        x + 4, handle_y, 3, handle_h, 1.5, 1.5
+                    )
+                    painter.drawRoundedRect(
+                        x + cw - 7, handle_y, 3, handle_h, 1.5, 1.5
+                    )
+                rect = QRect(
+                    x + 8,
+                    lane_y + 6,
+                    max(0, cw - 16),
+                    self.SCENE_LANE_H - 12,
+                )
+                name_font = QFont("Segoe UI", 8, QFont.Bold)
+                time_font = QFont("Segoe UI", 7)
+                time_text = f"{start:.1f}s → {end:.1f}s · {end - start:.1f}s"
+                time_w = QFontMetrics(time_font).horizontalAdvance(time_text)
+                if rect.width() >= time_w + 70:
+                    # Wide enough: name on the left, exact start/end on the right.
+                    name_rect = QRect(
+                        rect.left(),
+                        rect.top(),
+                        max(0, rect.width() - time_w - 8),
+                        rect.height(),
+                    )
+                    painter.setFont(name_font)
+                    painter.setPen(QColor("#f8fafc"))
+                    painter.drawText(
+                        name_rect,
+                        Qt.AlignVCenter | Qt.AlignLeft,
+                        QFontMetrics(name_font).elidedText(
+                            f"🎬 {scene['name']}",
+                            Qt.ElideRight,
+                            name_rect.width(),
+                        ),
+                    )
+                    painter.setFont(time_font)
+                    painter.setPen(QColor("#dbeafe"))
+                    painter.drawText(
+                        rect, Qt.AlignVCenter | Qt.AlignRight, time_text
+                    )
+                else:
+                    # Narrow block: keep the scene name and its range readable.
+                    painter.setFont(time_font)
+                    painter.setPen(QColor("#f8fafc"))
+                    compact = (
+                        f"🎬 {scene['name']} · {start:.1f}–{end:.1f}s"
+                    )
+                    painter.drawText(
+                        rect,
+                        Qt.AlignVCenter | Qt.AlignLeft,
+                        QFontMetrics(time_font).elidedText(
+                            compact, Qt.ElideRight, rect.width()
+                        ),
+                    )
+
+        # Thin guides at every scene boundary so the ranges are readable
+        # all the way down the asset tracks.
+        guide_top = int(self._tracks_top())
+        painter.setPen(QPen(QColor(56, 189, 248, 120), 1, Qt.DashLine))
+        for scene in self.scene_ranges:
+            for boundary in (float(scene["start"]), float(scene["end"])):
+                bx = int(boundary * self.PXS)
+                painter.drawLine(bx, guide_top, bx, self.height())
+
         # Track lanes (packed visible rows)
         visible = self._visible_rows()
         for vidx, (_kind, _idx) in enumerate(visible):
-            y0 = self.RULER_H + vidx * self.TRACK_H
+            y0 = self._tracks_top() + vidx * self.TRACK_H
             color = "#0b1220" if vidx % 2 == 0 else "#111827"
             painter.fillRect(0, y0, w, self.TRACK_H, QColor(color))
 
         painter.setFont(QFont("Segoe UI", 9))
         for vidx, (kind, ti) in enumerate(visible):
-            lane_y = self.RULER_H + vidx * self.TRACK_H
+            lane_y = self._tracks_top() + vidx * self.TRACK_H
             color = "#0b1220" if vidx % 2 == 0 else "#111827"
             painter.setPen(QPen(QColor("#334155")))
             painter.drawLine(0, lane_y + self.TRACK_H, w, lane_y + self.TRACK_H)

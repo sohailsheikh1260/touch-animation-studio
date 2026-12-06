@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import BODY_PARTS
+from config import BODY_PARTS as DEFAULT_BODY_PARTS
 import database
 from screens.character_details.skeleton_loader import (
     load_character_skeleton_data,
@@ -92,6 +92,117 @@ HEADING_STYLE = f"color: {TEXT}; font-size: 16px; font-weight: bold;"
 MUTED_STYLE = f"color: {MUTED}; font-size: 13px;"
 INFO_STYLE = f"color: {TEXT}; font-size: 14px;"
 
+# Label used in the part dropdown for "no body part assigned".
+NONE_PART_LABEL = "— None —"
+
+
+class _CharacterSkeletonSource:
+    """Default data source for SkeletonPage: the character's own tables.
+
+    SkeletonPage can be handed another source so the same UI works for other
+    subjects (e.g. a character blueprint in the Assembler tab).
+    """
+
+    def __init__(self) -> None:
+        self._subject = None
+        self._part_names: list[str] = []
+
+    @property
+    def part_names(self) -> list[str]:
+        """Body part names available for this character.
+
+        The Character tab keeps the full `BODY_PARTS` list (its parts live in
+        `character_parts`), while a blueprint source narrows the list down to
+        the marker parts stored under that blueprint.
+        """
+        return self._part_names
+
+    def _subject_id(self) -> int | None:
+        if not self._subject:
+            return None
+        return self._subject.get("id")
+
+    def load(self, subject) -> dict:
+        self._subject = subject or self._subject
+        self._part_names = list(DEFAULT_BODY_PARTS)
+        return load_character_skeleton_data(self._subject or {})
+
+    def reload(self, subject) -> dict:
+        return self.load(subject)
+
+    def add_image(self, bone_id: int):
+        return database.add_skeleton_bone_image(bone_id, None, 0.0, 0.0, 0)
+
+    def update_image(
+        self,
+        image_id: int,
+        part_name: str | None,
+        image_dx: float = 0.0,
+        image_dy: float = 0.0,
+        image_index: int = 0,
+        is_locked: int = 0,
+    ) -> None:
+        database.update_skeleton_bone_image(
+            image_id, part_name, image_dx, image_dy, image_index, is_locked
+        )
+
+    def delete_image(self, image_id: int) -> None:
+        database.delete_skeleton_bone_image(image_id)
+
+    def bump_part_layer(self, part_name: str, delta: int):
+        subject_id = self._subject_id()
+        if subject_id is None:
+            return None
+        return database.bump_character_part_layer_by_name(
+            int(subject_id), part_name, delta
+        )
+
+    def set_part_locked(self, part_name: str, locked: bool) -> bool:
+        subject_id = self._subject_id()
+        if subject_id is None:
+            return False
+        return database.set_character_part_locked_by_name(
+            int(subject_id), part_name, locked
+        )
+
+    def set_part_visible(self, part_name: str, visible: bool) -> bool:
+        subject_id = self._subject_id()
+        if subject_id is None:
+            return False
+        return database.set_character_part_visible_by_name(
+            int(subject_id), part_name, visible
+        )
+
+    def set_bone_locked(self, bone_id: int, locked: bool) -> None:
+        database.set_skeleton_bone_locked(bone_id, locked)
+
+    def update_bone(
+        self,
+        bone_id: int,
+        bone_name: str,
+        parent_name: str | None = None,
+        x_offset: float = 0.0,
+        y_offset: float = 0.0,
+        length: float = 50.0,
+        angle: float = 0.0,
+        z_order: int = 0,
+    ) -> None:
+        database.update_skeleton_bone(
+            bone_id, bone_name, parent_name, x_offset, y_offset, length, angle,
+            z_order,
+        )
+
+    def empty_message(self, subject) -> str:
+        skeleton_id = (subject or {}).get("skeleton_id")
+        if skeleton_id:
+            return "Skeleton template has no bones"
+        return "No skeleton assigned to this character"
+
+    def info_text(self, subject, bones) -> str:
+        skeleton_id = (subject or {}).get("skeleton_id")
+        return f"Skeleton ID: {skeleton_id}\nBones: {len(bones)}"
+
+
 
 class BoneCanvas(QLabel):
     """QLabel canvas that forwards mouse/wheel events for bone dragging and zoom/pan."""
@@ -122,11 +233,11 @@ class BoneCanvas(QLabel):
 class SkeletonPage(QWidget):
     """Skeleton tab: static skeleton + body parts from character's skeleton_id, with drag tools."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, source=None
+    ) -> None:
         super().__init__(parent)
-        self._character = None
-        self._bones = []
-        self._bone_map = {}
+        self._source = source or _CharacterSkeletonSource()
         self._character = None
         self._bones = []
         self._bone_map = {}
@@ -299,8 +410,8 @@ class SkeletonPage(QWidget):
             self._clear()
             return
 
-        # Use shared loader - single source of truth for both tabs
-        data = load_character_skeleton_data(self._character)
+        # Use the injected loader - single source of truth for this subject
+        data = self._source.load(self._character)
 
         self._bones = data["bones"]
         self._bone_map = data["bone_map"]
@@ -322,18 +433,14 @@ class SkeletonPage(QWidget):
 
         if not self._bones:
             # Capture before _clear() wipes self._character
-            skeleton_id = self._character.get("skeleton_id")
+            subject = self._character
             self._clear()
-            if skeleton_id:
-                self.info_label.setText("Skeleton template has no bones")
-            else:
-                self.info_label.setText("No skeleton assigned to this character")
+            self.info_label.setText(self._source.empty_message(subject))
             return
 
         self._refresh_bone_list()
         self._draw_skeleton()
-        skeleton_id = self._character.get("skeleton_id")
-        self.info_label.setText(f"Skeleton ID: {skeleton_id}\nBones: {len(self._bones)}")
+        self.info_label.setText(self._source.info_text(self._character, self._bones))
 
     def _clear(self) -> None:
         self._character = None
@@ -450,9 +557,18 @@ class SkeletonPage(QWidget):
                 )
                 img_row.addWidget(img_btn)
 
-                # Part dropdown directly in the row
+                # Part dropdown directly in the row.
+                # The list comes from the source's `part_names` (for a blueprint
+                # that is the marker parts stored under that blueprint), so the
+                # dropdown only offers parts that actually exist.
+                # "— None —" stays as the first entry so a part can be
+                # un-assigned, and a part that is assigned but missing from the
+                # list is still shown so the row never lies about its value.
                 dropdown = QComboBox()
-                dropdown.addItems(["— None —"] + BODY_PARTS)
+                part_names = list(getattr(self._source, "part_names", None) or [])
+                if part_names:
+                    dropdown.addItem(NONE_PART_LABEL)
+                    dropdown.addItems(part_names)
                 dropdown.setToolTip("Choose the body part for this image")
                 dropdown.setStyleSheet(COMBO_STYLE)
                 # Disable the Character Part dropdown whenever Lock is
@@ -460,8 +576,15 @@ class SkeletonPage(QWidget):
                 dropdown.setEnabled(not self._image_effective_locked(record))
                 if part:
                     idx = dropdown.findText(part)
-                    if idx >= 0:
-                        dropdown.setCurrentIndex(idx)
+                    if idx < 0:
+                        # The assigned part is not in the list (e.g. the marker
+                        # part was renamed or deleted). Show it anyway so the
+                        # row displays the real value instead of a wrong one.
+                        dropdown.addItem(part)
+                        idx = dropdown.count() - 1
+                    dropdown.setCurrentIndex(idx)
+                elif dropdown.count():
+                    dropdown.setCurrentIndex(0)
                 dropdown.currentTextChanged.connect(
                     lambda text, bn=bone_name, rec=record: self._on_part_changed(bn, rec, text)
                 )
@@ -614,12 +737,13 @@ class SkeletonPage(QWidget):
         if bone is None:
             return
         try:
-            row = database.add_skeleton_bone_image(bone["id"], None, 0.0, 0.0, 0)
+            row = self._source.add_image(bone["id"])
         except Exception as e:
             self.info_label.setText(f"Failed to add image: {e}")
             return
         record = {
             "id": row["id"], "part": None, "dx": 0.0, "dy": 0.0, "index": 0,
+            "is_locked": False,
         }
         self._bone_images.setdefault(bone_name, []).append(record)
         # Select the new slot and pop its part dropdown open right away
@@ -629,13 +753,13 @@ class SkeletonPage(QWidget):
 
     def _on_part_changed(self, bone_name: str, record: dict, part_name: str) -> None:
         """Update an attached image's body part when its dropdown changes (saved to DB)."""
-        part = None if part_name == "— None —" else part_name
+        part = None if part_name == NONE_PART_LABEL else part_name
         record["part"] = part
         record["dx"] = 0.0
         record["dy"] = 0.0
         record["index"] = 0
         try:
-            database.update_skeleton_bone_image(record["id"], part, 0.0, 0.0, 0)
+            self._source.update_image(record["id"], part, 0.0, 0.0, 0)
         except Exception as e:
             self.info_label.setText(f"Failed to save bone image: {e}")
         if record is self._selected_image:
@@ -646,7 +770,7 @@ class SkeletonPage(QWidget):
     def _on_image_removed(self, bone_name: str, record: dict) -> None:
         """Remove an attached image from a bone (saved to DB)."""
         try:
-            database.delete_skeleton_bone_image(record["id"])
+            self._source.delete_image(record["id"])
         except Exception as e:
             self.info_label.setText(f"Failed to remove image: {e}")
         if record is self._selected_image:
@@ -757,12 +881,9 @@ class SkeletonPage(QWidget):
         index.
         """
         part = record.get("part")
-        char_id = self._character.get("id") if self._character else None
-        if part and char_id is not None:
+        if part:
             try:
-                new_layer = database.bump_character_part_layer_by_name(
-                    int(char_id), part, +1
-                )
+                new_layer = self._source.bump_part_layer(part, +1)
             except Exception as e:
                 self.info_label.setText(f"Failed to save layer index: {e}")
                 return
@@ -776,12 +897,9 @@ class SkeletonPage(QWidget):
     def _on_image_index_minus(self, bone_name: str, record: dict) -> None:
         """Lower the record's body part in the unified draw order."""
         part = record.get("part")
-        char_id = self._character.get("id") if self._character else None
-        if part and char_id is not None:
+        if part:
             try:
-                new_layer = database.bump_character_part_layer_by_name(
-                    int(char_id), part, -1
-                )
+                new_layer = self._source.bump_part_layer(part, -1)
             except Exception as e:
                 self.info_label.setText(f"Failed to save layer index: {e}")
                 return
@@ -803,8 +921,8 @@ class SkeletonPage(QWidget):
         if new_index != current_index:
             record["index"] = new_index
             try:
-                database.update_skeleton_bone_image(
-                    record["id"], record["part"], 0.0, 0.0, int(new_index),
+                self._source.update_image(
+                    record["id"], record.get("part"), 0.0, 0.0, int(new_index),
                 )
             except Exception as e:
                 self.info_label.setText(f"Failed to save image index: {e}")
@@ -824,8 +942,9 @@ class SkeletonPage(QWidget):
     def _persist_image(self, record: dict) -> None:
         """Save an attached image's part + offset + index to the DB."""
         try:
-            database.update_skeleton_bone_image(
-                record["id"], record["part"], float(record["dx"]), float(record["dy"]), int(record["index"]),
+            self._source.update_image(
+                record["id"], record.get("part"), float(record.get("dx", 0.0)),
+                float(record.get("dy", 0.0)), int(record.get("index", 0)),
             )
         except Exception as e:
             self.info_label.setText(f"Failed to save bone image: {e}")
@@ -865,7 +984,7 @@ class SkeletonPage(QWidget):
         else:
             self._locked_bones.discard(bone_name)
         try:
-            database.set_skeleton_bone_locked(bone["id"], is_locked)
+            self._source.set_bone_locked(bone["id"], is_locked)
         except Exception as e:
             self.info_label.setText(f"Failed to save lock state: {e}")
         # Register the new cursor/tooltip state in the sidebar row
@@ -904,13 +1023,10 @@ class SkeletonPage(QWidget):
         per-record lock stored on the bone image itself.
         """
         part = record.get("part")
-        char_id = self._character.get("id") if self._character else None
-        if part and char_id is not None:
+        if part:
             now_locked = not bool(self._part_locks.get(part, False))
             try:
-                ok = database.set_character_part_locked_by_name(
-                    int(char_id), part, now_locked
-                )
+                ok = self._source.set_part_locked(part, now_locked)
             except Exception as e:
                 self.info_label.setText(f"Failed to save lock state: {e}")
                 return
@@ -939,8 +1055,10 @@ class SkeletonPage(QWidget):
         record["is_locked"] = image_id in self._locked_images[bone_name]
         # Persist the lock state to the DB
         try:
-            database.update_skeleton_bone_image(
-                image_id, record["part"], float(record["dx"]), float(record["dy"]), int(record["index"]), int(record["is_locked"]),
+            self._source.update_image(
+                image_id, record.get("part"), float(record.get("dx", 0.0)),
+                float(record.get("dy", 0.0)), int(record.get("index", 0)),
+                int(record["is_locked"]),
             )
         except Exception as e:
             self.info_label.setText(f"Failed to save bone image lock: {e}")
@@ -961,15 +1079,12 @@ class SkeletonPage(QWidget):
         Mark tab's canvas and in the Animation tab as well.
         """
         part = record.get("part")
-        char_id = self._character.get("id") if self._character else None
-        if not part or char_id is None:
+        if not part:
             self.info_label.setText("Assign a body part to this image first")
             return
         now_shown = not bool(self._part_visible.get(part, True))
         try:
-            ok = database.set_character_part_visible_by_name(
-                int(char_id), part, now_shown
-            )
+            ok = self._source.set_part_visible(part, now_shown)
         except Exception as e:
             self.info_label.setText(f"Failed to save visibility: {e}")
             return
@@ -989,7 +1104,7 @@ class SkeletonPage(QWidget):
             now_locked = bone_name in new_locked
             if was_locked != now_locked:
                 try:
-                    database.set_skeleton_bone_locked(bone["id"], now_locked)
+                    self._source.set_bone_locked(bone["id"], now_locked)
                 except Exception as e:
                     self.info_label.setText(f"Failed to save lock state: {e}")
         self._locked_bones = new_locked
@@ -1015,7 +1130,7 @@ class SkeletonPage(QWidget):
                 self._locked_bones.add(bone_name)
             try:
                 bone = self._bone_map[bone_name]
-                database.set_skeleton_bone_locked(bone["id"], bone_name in self._locked_bones)
+                self._source.set_bone_locked(bone["id"], bone_name in self._locked_bones)
             except Exception as e:
                 self.info_label.setText(f"Failed to save lock state: {e}")
             self._update_lock_all_btn()
@@ -1456,7 +1571,7 @@ class SkeletonPage(QWidget):
         if bone is not None and name in self._live_offsets:
             x_off, y_off = self._live_offsets[name]
             try:
-                database.update_skeleton_bone(
+                self._source.update_bone(
                     bone["id"],
                     bone["bone_name"],
                     bone["parent_name"],
@@ -1531,37 +1646,17 @@ class SkeletonPage(QWidget):
             self._draw_skeleton()
 
     def _reload_bones(self) -> None:
-        """Re-read bones from DB so saved offsets are reflected everywhere."""
-        character_id = self._character.get("id") if self._character else None
-        if not character_id:
+        """Re-read bones from the data source so saved offsets are reflected."""
+        if not self._character:
             return
-        rows = database.list_skeleton_bones(character_id)
-        self._bones = list(rows)
-        self._bone_map = {b["bone_name"]: b for b in self._bones}
-        self._live_offsets = {}
-        # Reload bone images from DB (preserving selection)
+        data = self._source.reload(self._character)
         selected_id = self._selected_image["id"] if self._selected_image else None
-        bone_ids = [b["id"] for b in self._bones]
-        by_bone = database.list_skeleton_bone_images(bone_ids) if bone_ids else {}
-        self._bone_images = {}
-        for b in self._bones:
-            records = [
-                {
-                    "id": row["id"],
-                    "part": row["part_name"],
-                    "dx": float(row["image_dx"] or 0.0),
-                    "dy": float(row["image_dy"] or 0.0),
-                    "index": int(row["image_index"] or 0),
-                }
-                for row in by_bone.get(b["id"], [])
-            ]
-            if records:
-                self._bone_images[b["bone_name"]] = records
-        self._locked_bones = {
-            b["bone_name"]
-            for b in self._bones
-            if "is_locked" in b.keys() and b["is_locked"]
-        }
+        self._bones = data["bones"]
+        self._bone_map = data["bone_map"]
+        self._part_crops = data["part_crops"]
+        self._bone_images = data["bone_images"]
+        self._locked_bones = data["locked_bones"]
+        self._live_offsets = {}
         # Keep the selection pointing at the same image after a reload
         self._selected_image = None
         if selected_id is not None and self._selected_image_bone:

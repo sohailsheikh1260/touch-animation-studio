@@ -1,0 +1,305 @@
+
+{
+  "type": "blueprint_animation_json",
+  "version": 1,
+  "blueprint": {
+    "id": 1,
+    "name": "Humen"
+  },
+  "animation": {
+    "id": 3,
+    "name": "Realistic Human Walking",
+    "anim_type": "Walking",
+    "duration": 2.0,
+    "fps": 60.0,
+    "loop": true,
+    "speed": 1.0,
+    "payload": {
+      "version": 1,
+      "speed": 1.0,
+      "keyframes": [
+        {
+          "t": 0.0,
+          "root": [0.0, 0.0],
+          "bones": {
+            "left-shoulder-upper": -22.0,
+            "left-shoulder-lower": -10.0,
+            "right-shoulder-upper": 22.0,
+            "right-shoulder-lower": 10.0,
+            "left-leg-upper": 30.0,
+            "left-leg-lower": 2.0,
+            "right-leg-upper": -27.0,
+            "right-leg-lower": 16.0,
+            "left-hand": -10.0,
+            "right-hand": 10.0
+          },
+          "effs": {
+            "head": [8.17, -274.86],
+            "left-shoulder-lower": [-81.1, 166.59],
+            "right-shoulder-lower": [148.11, 128.7],
+            "left-leg-lower": [3.81, 502.9],
+            "right-leg-lower": [101.01, 527.03],
+            "left-hand": [-78.95, 220.19],
+            "right-hand": [150.32, 181.45]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 0.25,
+          "root": [0.0, 4.0],
+          "bones": {
+            "left-shoulder-upper": -16.0,
+            "left-shoulder-lower": -7.0,
+            "right-shoulder-upper": 16.0,
+            "right-shoulder-lower": 7.0,
+            "left-leg-upper": 18.0,
+            "left-leg-lower": 9.0,
+            "right-leg-upper": -15.0,
+            "right-leg-lower": 20.0,
+            "left-hand": -7.0,
+            "right-hand": 7.0
+          },
+          "effs": {
+            "head": [8.17, -270.86],
+            "left-shoulder-lower": [-79.0, 168.0],
+            "right-shoulder-lower": [146.0, 130.0],
+            "left-leg-lower": [8.0, 506.0],
+            "right-leg-lower": [98.0, 530.0],
+            "left-hand": [-68.0, 211.0],
+            "right-hand": [140.0, 189.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 0.5,
+          "root": [0.0, -2.0],
+          "bones": {
+            "left-shoulder-upper": -4.0,
+            "left-shoulder-lower": -2.0,
+            "right-shoulder-upper": 4.0,
+            "right-shoulder-lower": 2.0,
+            "left-leg-upper": -4.0,
+            "left-leg-lower": 22.0,
+            "right-leg-upper": 5.0,
+            "right-leg-lower": 7.0,
+            "left-hand": -2.0,
+            "right-hand": 2.0
+          },
+          "effs": {
+            "head": [8.17, -276.86],
+            "left-shoulder-lower": [-81.0, 166.0],
+            "right-shoulder-lower": [148.0, 128.0],
+            "left-leg-lower": [4.0, 502.0],
+            "right-leg-lower": [101.0, 527.0],
+            "left-hand": [-55.0, 205.0],
+            "right-hand": [128.0, 195.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 0.75,
+          "root": [0.0, -5.0],
+          "bones": {
+            "left-shoulder-upper": 13.0,
+            "left-shoulder-lower": 6.0,
+            "right-shoulder-upper": -13.0,
+            "right-shoulder-lower": -6.0,
+            "left-leg-upper": -22.0,
+            "left-leg-lower": 13.0,
+            "right-leg-upper": 23.0,
+            "right-leg-lower": 1.0,
+            "left-hand": 6.0,
+            "right-hand": -6.0
+          },
+          "effs": {
+            "head": [8.17, -279.86],
+            "left-shoulder-lower": [-84.0, 164.0],
+            "right-shoulder-lower": [151.0, 126.0],
+            "left-leg-lower": [-8.0, 493.0],
+            "right-leg-lower": [110.0, 521.0],
+            "left-hand": [-48.0, 216.0],
+            "right-hand": [120.0, 181.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 1.0,
+          "root": [0.0, 0.0],
+          "bones": {
+            "left-shoulder-upper": 22.0,
+            "left-shoulder-lower": 10.0,
+            "right-shoulder-upper": -22.0,
+            "right-shoulder-lower": -10.0,
+            "left-leg-upper": -27.0,
+            "left-leg-lower": 16.0,
+            "right-leg-upper": 30.0,
+            "right-leg-lower": 2.0,
+            "left-hand": 10.0,
+            "right-hand": -10.0
+          },
+          "effs": {
+            "head": [8.17, -274.86],
+            "left-shoulder-lower": [-81.1, 166.59],
+            "right-shoulder-lower": [148.11, 128.7],
+            "left-leg-lower": [3.81, 502.9],
+            "right-leg-lower": [101.01, 527.03],
+            "left-hand": [-88.0, 189.0],
+            "right-hand": [160.0, 211.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 1.25,
+          "root": [0.0, 4.0],
+          "bones": {
+            "left-shoulder-upper": 16.0,
+            "left-shoulder-lower": 7.0,
+            "right-shoulder-upper": -16.0,
+            "right-shoulder-lower": -7.0,
+            "left-leg-upper": -15.0,
+            "left-leg-lower": 20.0,
+            "right-leg-upper": 18.0,
+            "right-leg-lower": 9.0,
+            "left-hand": 7.0,
+            "right-hand": -7.0
+          },
+          "effs": {
+            "head": [8.17, -270.86],
+            "left-shoulder-lower": [-79.0, 168.0],
+            "right-shoulder-lower": [146.0, 130.0],
+            "left-leg-lower": [8.0, 506.0],
+            "right-leg-lower": [98.0, 530.0],
+            "left-hand": [-89.0, 189.0],
+            "right-hand": [161.0, 211.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 1.5,
+          "root": [0.0, -2.0],
+          "bones": {
+            "left-shoulder-upper": 4.0,
+            "left-shoulder-lower": 2.0,
+            "right-shoulder-upper": -4.0,
+            "right-shoulder-lower": -2.0,
+            "left-leg-upper": 5.0,
+            "left-leg-lower": 7.0,
+            "right-leg-upper": -4.0,
+            "right-leg-lower": 22.0,
+            "left-hand": 2.0,
+            "right-hand": -2.0
+          },
+          "effs": {
+            "head": [8.17, -276.86],
+            "left-shoulder-lower": [-81.0, 166.0],
+            "right-shoulder-lower": [148.0, 128.0],
+            "left-leg-lower": [4.0, 502.0],
+            "right-leg-lower": [101.0, 527.0],
+            "left-hand": [-102.0, 195.0],
+            "right-hand": [173.0, 205.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 1.75,
+          "root": [0.0, -5.0],
+          "bones": {
+            "left-shoulder-upper": -13.0,
+            "left-shoulder-lower": -6.0,
+            "right-shoulder-upper": 13.0,
+            "right-shoulder-lower": 6.0,
+            "left-leg-upper": 23.0,
+            "left-leg-lower": 1.0,
+            "right-leg-upper": -22.0,
+            "right-leg-lower": 13.0,
+            "left-hand": -6.0,
+            "right-hand": 6.0
+          },
+          "effs": {
+            "head": [8.17, -279.86],
+            "left-shoulder-lower": [-84.0, 164.0],
+            "right-shoulder-lower": [151.0, 126.0],
+            "left-leg-lower": [-8.0, 493.0],
+            "right-leg-lower": [110.0, 521.0],
+            "left-hand": [-105.0, 211.0],
+            "right-hand": [176.0, 189.0]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        },
+        {
+          "t": 2.0,
+          "root": [0.0, 0.0],
+          "bones": {
+            "left-shoulder-upper": -22.0,
+            "left-shoulder-lower": -10.0,
+            "right-shoulder-upper": 22.0,
+            "right-shoulder-lower": 10.0,
+            "left-leg-upper": 30.0,
+            "left-leg-lower": 2.0,
+            "right-leg-upper": -27.0,
+            "right-leg-lower": 16.0,
+            "left-hand": -10.0,
+            "right-hand": 10.0
+          },
+          "effs": {
+            "head": [8.17, -274.86],
+            "left-shoulder-lower": [-81.1, 166.59],
+            "right-shoulder-lower": [148.11, 128.7],
+            "left-leg-lower": [3.81, 502.9],
+            "right-leg-lower": [101.01, 527.03],
+            "left-hand": [-78.95, 220.19],
+            "right-hand": [150.32, 181.45]
+          },
+          "parts": {
+            "Eyes": "head-open-eye",
+            "Left Hand": "hand_left_open",
+            "Mouth": "lip_idle",
+            "Right Hand": "hand_right_open"
+          }
+        }
+      ]
+    },
+    "created_at": "2026-12-06T18:09:50",
+    "updated_at": "2026-12-06T18:09:50"
+  }
+}

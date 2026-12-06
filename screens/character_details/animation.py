@@ -44,6 +44,7 @@ bone deltas), so the skeleton stays connected and proportions are preserved.
 import json
 import math
 import random
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap
@@ -71,6 +72,12 @@ from screens.character_details.skeleton_loader import (
 from screens.theme import BG, CARD_BG, MUTED, TEXT
 
 TICK_MS = 33  # animation tick (~30 fps)
+
+# Preview background image (replaces solid canvas background).
+ANIMATION_BG_IMAGE = (
+    Path(__file__).resolve().parents[2] / "assets2" / "background.png"
+)
+
 
 # Animation types offered by the Create Animation workspace.
 ANIMATION_TYPES = (
@@ -261,6 +268,13 @@ class AnimationPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._character = None
+        # Animation storage backend (character by default; blueprint tab overrides these).
+        self._anim_list = database.list_character_ik_animations
+        self._anim_get = database.get_character_ik_animation
+        self._anim_create = database.create_character_ik_animation
+        self._anim_update = database.update_character_ik_animation
+        self._anim_delete = database.delete_character_ik_animation
+        self._subject_label = "character" 
 
         # ---- Skeleton data (loaded via shared skeleton loader) ----
         self._bones: list = []
@@ -292,6 +306,10 @@ class AnimationPage(QWidget):
         self._root_offset_target: tuple[float, float] = (0.0, 0.0)
         self._smoothness = 65  # 0 = instant, 100 = very smooth
 
+        # Preview background (user-provided image)
+        self._bg_pixmap = QPixmap(str(ANIMATION_BG_IMAGE))
+
+
         # ---- Drag / interaction state ----
         self._drag_chain: IKChain | None = None
         self._drag_root = False
@@ -319,6 +337,12 @@ class AnimationPage(QWidget):
         self._eye_blink_interval = 4000
         self._eye_blink_timer = 0.0
         self._eye_blink_state = "open"
+
+        # ---- Part variant switches (mouth/eyes/hands) ----
+        # Allows switching between multiple part images during animation.
+        self._variant_groups: dict[str, list[str]] = {}
+        self._variant_selection: dict[str, str] = {}
+        self._variant_combos: dict[str, object] = {}
 
         # ---- Animation library / keyframe editor state ----
         self._kf: list[dict] = []            # Create-tab keyframes
@@ -422,51 +446,39 @@ class AnimationPage(QWidget):
 
         self.sidebar_tabs = QTabWidget()
         self.sidebar_tabs.setStyleSheet(TAB_STYLE)
-        self.sidebar_tabs.addTab(self._build_list_tab(), "📋 List")
-        self.sidebar_tabs.addTab(self._build_create_tab(), "✨ Create")
+        self.sidebar_tabs.addTab(self._build_list_tab(), "List")
+        self.sidebar_tabs.addTab(self._build_create_tab(), "Create")
+        self.sidebar_tabs.addTab(self._build_bones_tab(), "Bones")
         sidebar_layout.addWidget(self.sidebar_tabs, 1)
 
-        ### IK smoothness (shared below the tabs)
-        smooth_caption = QLabel("IK Smoothness")
-        smooth_caption.setToolTip("How smoothly bone rotations follow targets")
-        smooth_caption.setStyleSheet(f"color: {TEXT}; font-size: 12px;")
-        sidebar_layout.addWidget(smooth_caption)
 
-        self.smooth_slider = QSlider(Qt.Horizontal)
-        self.smooth_slider.setRange(0, 100)
-        self.smooth_slider.setValue(self._smoothness)
-        self.smooth_slider.setStyleSheet(SLIDER_STYLE)
-        self.smooth_slider.valueChanged.connect(self._on_smoothness_changed)
-        sidebar_layout.addWidget(self.smooth_slider)
+        # Part variants (dynamic groups from Blueprint > Part Groups; fallback auto-detect)
+        variants_header = QHBoxLayout()
+        variants_caption = QLabel("Part Variants (dynamic)")
+        variants_caption.setStyleSheet(f"color: {TEXT}; font-size: 13px; font-weight: bold;")
+        variants_header.addWidget(variants_caption)
+        variants_header.addStretch()
+        self.reload_variants_btn = QPushButton("Reload")
+        self.reload_variants_btn.setToolTip("Reload part-variant groups from DB / parts")
+        self.reload_variants_btn.setStyleSheet(
+            f"QPushButton{{color:{TEXT}; background:#1e293b; border:1px solid #475569; border-radius:4px; padding:2px 8px; font-size:11px;}}"
+        )
+        self.reload_variants_btn.clicked.connect(self._reload_variant_groups_ui)
+        variants_header.addWidget(self.reload_variants_btn)
+        sidebar_layout.addLayout(variants_header)
 
-        ### Eye blink (shared below the tabs)
-        blink_row = QHBoxLayout()
-        blink_row.setSpacing(8)
-        blink_label = QLabel("👁 Eye Blink")
-        blink_label.setStyleSheet(f"color: {TEXT}; font-size: 12px;")
-        blink_label.setFixedWidth(80)
-        blink_row.addWidget(blink_label)
+        variants_hint = QLabel("Groups Blueprint > Part Groups se aate hain (keyframe me switch save hota hai).")
+        variants_hint.setWordWrap(True)
+        variants_hint.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        sidebar_layout.addWidget(variants_hint)
 
-        self.eye_blink_btn = QPushButton("OFF")
-        self.eye_blink_btn.setCheckable(True)
-        self.eye_blink_btn.setChecked(False)
-        self.eye_blink_btn.setFixedWidth(70)
-        self.eye_blink_btn.setToolTip("Toggle automatic eye blinking animation")
-        self.eye_blink_btn.setStyleSheet(TOGGLE_STYLE)
-        self.eye_blink_btn.toggled.connect(self._on_eye_blink_toggled)
-        blink_row.addWidget(self.eye_blink_btn)
+        self.variants_container = QWidget()
+        self.variants_layout = QVBoxLayout(self.variants_container)
+        self.variants_layout.setContentsMargins(0, 0, 0, 0)
+        self.variants_layout.setSpacing(6)
+        sidebar_layout.addWidget(self.variants_container)
+        self._variant_combos = {}
 
-        self.blink_interval_spin = QDoubleSpinBox()
-        self.blink_interval_spin.setRange(1000, 10000)
-        self.blink_interval_spin.setSingleStep(500)
-        self.blink_interval_spin.setValue(4000)
-        self.blink_interval_spin.setSuffix(" ms")
-        self.blink_interval_spin.setStyleSheet(SPIN_STYLE)
-        self.blink_interval_spin.setFixedWidth(110)
-        self.blink_interval_spin.valueChanged.connect(self._on_blink_interval_changed)
-        blink_row.addWidget(self.blink_interval_spin)
-        blink_row.addStretch()
-        sidebar_layout.addLayout(blink_row)
 
         root.addWidget(sidebar, 3)
 
@@ -507,6 +519,43 @@ class AnimationPage(QWidget):
         hint.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
         layout.addWidget(hint)
         return page
+
+    def _build_bones_tab(self) -> QWidget:
+        """Sidebar tab listing all bones with animation-only lock toggles."""
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet(SCROLL_STYLE)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
+
+        caption = QLabel("Bones (animation lock / select)")
+        caption.setStyleSheet(f"color: {TEXT}; font-size: 12px; font-weight: bold;")
+        caption.setWordWrap(True)
+        layout.addWidget(caption)
+
+        hint = QLabel("Lock yahan sirf Animation tab ke liye hai. Skeleton/Blueprint lock par asar nahi padega.")
+        hint.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.chains_list = QWidget()
+        self.chains_list_layout = QVBoxLayout(self.chains_list)
+        self.chains_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.chains_list_layout.setSpacing(4)
+        self.chains_list.setStyleSheet("background: transparent;")
+        layout.addWidget(self.chains_list)
+
+        layout.addStretch()
+        scroll.setWidget(page)
+        outer_layout.addWidget(scroll)
+        return outer
 
     def _build_create_tab(self) -> QWidget:
         """Sidebar tab with the keyframe animation editor."""
@@ -613,15 +662,6 @@ class AnimationPage(QWidget):
 
         gen_row = QHBoxLayout()
         gen_row.setSpacing(6)
-        self.generate_btn = QPushButton("⚡ Generate")
-        self.generate_btn.setToolTip(
-            "Fill the timeline with keyframes for the selected type"
-        )
-        self.generate_btn.setCursor(Qt.PointingHandCursor)
-        self.generate_btn.setStyleSheet(TOGGLE_STYLE)
-        self.generate_btn.clicked.connect(self._on_generate_keyframes)
-        gen_row.addWidget(self.generate_btn, 1)
-
         self.add_kf_btn = QPushButton("📷 Add Keyframe")
         self.add_kf_btn.setToolTip("Capture the current canvas pose as a keyframe")
         self.add_kf_btn.setCursor(Qt.PointingHandCursor)
@@ -668,20 +708,6 @@ class AnimationPage(QWidget):
 
         # ---- Draggable chains overview ----
         layout.addSpacing(4)
-        chains_caption = QLabel("Draggable parts (Inverse Kinematics)")
-        chains_caption.setStyleSheet(
-            f"color: {TEXT}; font-size: 12px; font-weight: bold;"
-        )
-        chains_caption.setWordWrap(True)
-        layout.addWidget(chains_caption)
-
-        self.chains_list = QWidget()
-        self.chains_list_layout = QVBoxLayout(self.chains_list)
-        self.chains_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.chains_list_layout.setSpacing(4)
-        self.chains_list.setStyleSheet("background: transparent;")
-        layout.addWidget(self.chains_list)
-
         layout.addStretch()
         scroll.setWidget(page)
         outer_layout.addWidget(scroll)
@@ -715,12 +741,17 @@ class AnimationPage(QWidget):
         self._bone_map = data["bone_map"]
         self._part_crops = data["part_crops"]
         self._bone_images = data["bone_images"]
-        self._locked_bones = data["locked_bones"]
+        # IMPORTANT: Skeleton/blueprint locks must not affect animation posing.
+        # Animation tab uses its own independent lock set.
+        self._locked_bones = set()
         self._part_layers = data.get("part_layers", {})
-        self._part_locks = data.get("part_locks", {})
+        # Keep part visibility/order; ignore part locks in animation tab.
+        self._part_locks = {}
         self._part_visible = data.get("part_visible", {})
 
         self._build_model()
+        self._rebuild_variant_groups()
+        self._rebuild_variant_ui()
         self._refresh_chain_list()
         self._refresh_animation_list()
         self._needs_frames = True
@@ -791,20 +822,9 @@ class AnimationPage(QWidget):
             -self._rest_pos[root_name][1] if root_name else 0.0,
         )
 
-        # Rotation partner for each bone-attached image: an image attached at
-        # a joint rotates together with the body part extending from that
-        # joint. If the bone has exactly one child, the image belongs to that
-        # child's segment (e.g. the upper-arm image at the shoulder follows
-        # the elbow segment); otherwise it follows the bone itself (e.g. the
-        # hand at the wrist, the head at its joint, the torso image).
-        self._drive = {
-            b["bone_name"]: (
-                self._children[b["bone_name"]][0]
-                if len(self._children.get(b["bone_name"], [])) == 1
-                else b["bone_name"]
-            )
-            for b in self._bones
-        }
+        # Rotation partner map kept for compatibility (not used for image rendering).
+        # Rendering uses each image's own bone rotation to avoid detaching parts.
+        self._drive = {b["bone_name"]: b["bone_name"] for b in self._bones}
 
         # Draw-ordered attached images. Primary key: the part's unified layer
         # index (the same index the Mark Character tab edits), then the
@@ -878,21 +898,16 @@ class AnimationPage(QWidget):
                 derived = 1.0 if cross >= 0 else -1.0
                 chain.rest_bend_sign = derived
                 chain.bend_sign = derived
-                # Left-side LEG chains: the rest-pose-derived side makes the
-                # left knee bend toward the right during motion, which looks
-                # broken on a front-facing character (the right knee and both
-                # arms all bend toward the same side). Flip left legs so the
-                # knee bends toward the left, like the right knee's natural
-                # bending behavior. Right legs keep their derived sign.
-                # Only active posing uses the flipped side: when a chain's
-                # target sits at its rest end position the solver falls back
-                # to rest_bend_sign, so the rest pose is still reproduced
-                # exactly (idle legs never drift, reset eases back precisely).
+                # LEG chains: force same bend direction for both legs (user request).
+                # Rest-pose-derived side can differ per leg due to mirrored geometry,
+                # which makes knees bend opposite ways. Force same bend preference for
+                # all leg chains (right direction as requested).
+                # Only bend preference changes; segment lengths/pivots stay fixed.
+                # When target is at rest end position, solver uses rest_bend_sign so
+                # the rest pose stays exact.
                 end_low = chain.end.lower()
-                if "left" in end_low and any(
-                    k in end_low for k in ("ankle", "foot", "toe", "leg")
-                ):
-                    chain.bend_sign = -chain.bend_sign
+                if any(k in end_low for k in ("ankle", "foot", "toe", "leg")):
+                    chain.bend_sign = 1.0
             elif ancestors:
                 # Single segment ending at the end bone (neck/head-like).
                 chain = IKChain(
@@ -905,7 +920,7 @@ class AnimationPage(QWidget):
             else:
                 continue
 
-            # Locked bones disable dragging for the whole chain.
+            # Only animation-tab locks disable dragging (independent of skeleton/blueprint locks).
             if any(b in self._locked_bones for b in chain.bones()) or any(
                 self._seg_len.get(b, 0.0) < 1e-6
                 for b in (chain.seg_a, chain.seg_b) if b
@@ -1081,16 +1096,25 @@ class AnimationPage(QWidget):
             self._advance_playback(dt)
             playing = self._playing_kf is not None
 
+        playback_active = playing and not self._drag_chain and not self._drag_root
+
         # Smooth the torso (root) drag offset.
         ro = self._root_offset
         rt = self._root_offset_target
-        k_root = self._smoothing_factor(dt, self._tau_ms() * 0.5)
-        self._root_offset = (
-            ro[0] + (rt[0] - ro[0]) * k_root,
-            ro[1] + (rt[1] - ro[1]) * k_root,
-        )
+        if playback_active:
+            # Linear time sampling already done in _advance_playback; apply directly.
+            self._root_offset = rt
+        else:
+            k_root = self._smoothing_factor(dt, self._tau_ms() * 0.5)
+            self._root_offset = (
+                ro[0] + (rt[0] - ro[0]) * k_root,
+                ro[1] + (rt[1] - ro[1]) * k_root,
+            )
 
-        k_eff = self._smoothing_factor(dt, self._tau_ms())
+        k_eff = 1.0 if playback_active else self._smoothing_factor(dt, self._tau_ms())
+
+        # Ensure FK positions are up-to-date before solving chains.
+        self._positions, self._rots = self._forward_kinematics(self._deltas)
 
         # Bone-delta targets start from the keyframe/manual deltas (bones not
         # driven by an IK chain, e.g. locked chains); chain solutions below
@@ -1105,21 +1129,40 @@ class AnimationPage(QWidget):
             if cur is None or tgt is None:
                 continue
             # Smooth the end effector toward its target (cursor pose).
-            new_eff = (
-                cur[0] + (tgt[0] - cur[0]) * k_eff,
-                cur[1] + (tgt[1] - cur[1]) * k_eff,
-            )
+            if playback_active:
+                new_eff = tgt
+            else:
+                new_eff = (
+                    cur[0] + (tgt[0] - cur[0]) * k_eff,
+                    cur[1] + (tgt[1] - cur[1]) * k_eff,
+                )
             self._eff[chain.end] = new_eff
             solution = self._solve_chain(chain, new_eff, tgt)
             self._target_deltas.update(solution)
-            settled = settled and math.hypot(tgt[0] - new_eff[0], tgt[1] - new_eff[1]) < 0.5
+            if not playback_active:
+                settled = settled and math.hypot(tgt[0] - new_eff[0], tgt[1] - new_eff[1]) < 0.5
 
-        # Smooth bone rotations: exponential interpolation, no snapping.
-        k_delta = self._smoothing_factor(dt, 70.0)
-        for bone_name, target_delta in self._target_deltas.items():
+        # Apply bone rotations. During playback follow sampled pose directly for
+        # consistent speed; during manual interaction keep smoothing.
+        k_delta = 1.0 if playback_active else self._smoothing_factor(dt, 70.0)
+        for bone_name in set(self._deltas) | set(self._target_deltas):
             current = self._deltas.get(bone_name, 0.0)
-            self._deltas[bone_name] = current + (target_delta - current) * k_delta
-            settled = settled and abs(target_delta - self._deltas[bone_name]) < 0.005
+            target_delta = self._target_deltas.get(bone_name, 0.0)
+            if playback_active:
+                self._deltas[bone_name] = target_delta
+            else:
+                new_val = current + (target_delta - current) * k_delta
+                if abs(target_delta - new_val) < 0.005:
+                    new_val = target_delta
+                self._deltas[bone_name] = new_val
+                settled = settled and abs(target_delta - self._deltas[bone_name]) < 0.005
+
+        if playback_active:
+            # Keep effector cache in sync with the exact played pose.
+            for chain in self._chains:
+                if chain.draggable and chain.end in self._eff_target:
+                    self._eff[chain.end] = self._eff_target[chain.end]
+            self._positions, self._rots = self._forward_kinematics(self._deltas)
 
         settled = settled and math.hypot(
             self._root_offset_target[0] - self._root_offset[0],
@@ -1190,6 +1233,21 @@ class AnimationPage(QWidget):
         pm.fill(QColor(BG))
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        bg = getattr(self, "_bg_pixmap", None)
+        if bg is not None and not bg.isNull():
+            # Cover the canvas while preserving aspect ratio.
+            src = bg.rect()
+            dst_w, dst_h = pw, ph
+            if src.width() > 0 and src.height() > 0:
+                scale = max(dst_w / src.width(), dst_h / src.height())
+                sw = int(dst_w / scale)
+                sh = int(dst_h / scale)
+                sx = int((src.width() - sw) / 2)
+                sy = int((src.height() - sh) / 2)
+                painter.drawPixmap(0, 0, dst_w, dst_h, bg, sx, sy, sw, sh)
+        # If image missing, solid BG remains as fallback.
 
         self._positions, self._rots = self._forward_kinematics(self._deltas)
         rox, roy = self._root_offset
@@ -1198,6 +1256,67 @@ class AnimationPage(QWidget):
             name: (cx + sx + rox + x, cy + sy + roy + y)
             for name, (x, y) in self._positions.items()
         }
+
+        # Graph guide: grid + center axes ("L" X/Y marker).
+        painter.save()
+        grid = 64
+        minor_pen = painter.pen()
+        minor_pen.setColor(QColor(148, 163, 184, 35))
+        minor_pen.setWidth(1)
+        minor_pen.setStyle(Qt.SolidLine)
+        painter.setPen(minor_pen)
+
+        # vertical grid lines
+        x = int(cx)
+        while x >= 0:
+            painter.drawLine(x, 0, x, ph)
+            x -= grid
+        x = int(cx) + grid
+        while x <= pw:
+            painter.drawLine(x, 0, x, ph)
+            x += grid
+
+        # horizontal grid lines
+        y = int(cy)
+        while y >= 0:
+            painter.drawLine(0, y, pw, y)
+            y -= grid
+        y = int(cy) + grid
+        while y <= ph:
+            painter.drawLine(0, y, pw, y)
+            y += grid
+
+        axis_pen = painter.pen()
+        axis_pen.setColor(QColor(226, 232, 240, 170))
+        axis_pen.setWidth(2)
+        axis_pen.setStyle(Qt.SolidLine)
+        painter.setPen(axis_pen)
+        ox, oy = int(cx), int(cy)
+        # L axes: X goes right, Y goes down (matches screen coords)
+        painter.drawLine(ox, 0, ox, ph)  # Y axis
+        painter.drawLine(0, oy, pw, oy)  # X axis
+
+        # Arrow heads for +X and +Y (L marker)
+        ah = 8
+        # +X arrow
+        painter.drawLine(pw - 1, oy, pw - 1 - ah, oy - ah // 2)
+        painter.drawLine(pw - 1, oy, pw - 1 - ah, oy + ah // 2)
+        # +Y arrow
+        painter.drawLine(ox, ph - 1, ox - ah // 2, ph - 1 - ah)
+        painter.drawLine(ox, ph - 1, ox + ah // 2, ph - 1 - ah)
+
+        # Axis labels
+        font = painter.font()
+        font.setPointSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(248, 113, 113, 220))  # X label
+        painter.drawText(pw - 18, max(14, oy - 6), "X")
+        painter.setPen(QColor(96, 165, 250, 220))   # Y label
+        painter.drawText(min(pw - 14, ox + 6), ph - 8, "Y")
+        painter.setPen(QColor(226, 232, 240, 180))
+        painter.drawText(ox + 6, max(14, oy - 6), "0")
+        painter.restore()
 
         if self._show_body_parts:
             self._draw_body_parts(painter, world)
@@ -1222,6 +1341,9 @@ class AnimationPage(QWidget):
             # Hidden parts (the Mark/Skeleton hide-show flag) are not drawn
             if part and not self._part_visible.get(part, True):
                 continue
+            # Variant switch (mouth/eyes/hands) selected in animation tab/keyframes.
+            if not self._is_part_active_for_variants(part):
+                continue
             crop = self._part_crops.get(part)
             if crop is None or crop.isNull():
                 continue
@@ -1230,14 +1352,25 @@ class AnimationPage(QWidget):
                 continue
 
             # Eye blink swap (images attached to the head bone).
-            if part == "eyes-open" and self._eye_blink_enabled and self._eye_blink_state == "closed":
+            # Only force blink when the user hasn't explicitly selected a closed-eye variant.
+            eye_group_sel = (self._variant_selection or {}).get("Eyes")
+            blink_override = eye_group_sel in (None, "", "head-open-eye", "eyes-open")
+            if part in ("eyes-open", "head-open-eye") and self._eye_blink_enabled and self._eye_blink_state == "closed" and blink_override:
                 continue
-            if part == "eye-close" and not (
-                self._eye_blink_enabled and self._eye_blink_state == "closed"
+            if part in ("eye-close", "head-close-eye") and not (
+                self._eye_blink_enabled and self._eye_blink_state == "closed" and blink_override
             ):
-                continue
+                # show closed-eye only when blink is active OR explicitly selected
+                if eye_group_sel not in ("head-close-eye", "eye-close", "eyes-close"):
+                    continue
 
-            rotation = self._rots.get(self._drive.get(bone_name, bone_name), 0.0)
+            # Rotate by THIS bone's world rotation (not a child bone's).
+            # Using a child bone's rotation twists the sprite around the joint and
+            # makes limbs detach during movement. Offsets are authored in the
+            # Skeleton tab relative to this bone's end-joint in rest pose, so
+            # applying this bone's own delta rotation keeps the part rigidly
+            # attached to its segment.
+            rotation = self._rots.get(bone_name, 0.0)
             dx, dy = float(record.get("dx", 0.0)), float(record.get("dy", 0.0))
             c, s = math.cos(rotation), math.sin(rotation)
             img_cx = pos[0] + c * dx - s * dy
@@ -1595,8 +1728,6 @@ class AnimationPage(QWidget):
         self._update_timer_running()
         self._refresh_status("Pose reset")
 
-    def _on_smoothness_changed(self, value: int) -> None:
-        self._smoothness = int(value)
 
     def _on_show_skeleton_toggled(self, checked: bool) -> None:
         self._show_skeleton = bool(checked)
@@ -1643,7 +1774,11 @@ class AnimationPage(QWidget):
             root = [float(root[0]), float(root[1])]
         except (TypeError, ValueError, IndexError):
             root = [0.0, 0.0]
-        return {"t": t, "root": root, "bones": bones, "effs": effs}
+        parts: dict[str, str] = {}
+        for group, part in (kf.get("parts") or {}).items():
+            if part:
+                parts[str(group)] = str(part)
+        return {"t": t, "root": root, "bones": bones, "effs": effs, "parts": parts}
 
     # ------------------------------------------------- playback engine
     def _start_playback(
@@ -1723,6 +1858,8 @@ class AnimationPage(QWidget):
         }
         for end, pos in (pose.get("effs") or {}).items():
             self._eff_target[end] = (float(pos[0]), float(pos[1]))
+        # Apply part variants (mouth/eyes/hands) for this sampled frame.
+        self._apply_variant_state(pose.get("parts") or {})
 
     def _sample_pose(
         self, kfs: list[dict], time_s: float, duration: float, loop: bool
@@ -1782,6 +1919,10 @@ class AnimationPage(QWidget):
                 pa[0] + (pb[0] - pa[0]) * f,
                 pa[1] + (pb[1] - pa[1]) * f,
             ]
+        # Discrete part switches: hold the earlier keyframe's selection until midpoint.
+        pa = a.get("parts") or {}
+        pb = b.get("parts") or {}
+        out["parts"] = dict(pb if f >= 0.5 else pa)
         return out
 
     def _update_playback_widgets(self) -> None:
@@ -1809,12 +1950,12 @@ class AnimationPage(QWidget):
         character_id = (self._character or {}).get("id") if self._character else None
         rows: list = []
         if character_id is not None:
-            rows = list(database.list_character_ik_animations(int(character_id)))
+            rows = list(self._anim_list(int(character_id)))
         if not rows:
             empty = QLabel(
-                "No saved animations yet.\nCreate one in the ✨ Create tab."
+                "No saved animations yet.\nCreate one in the + Create tab."
                 if self._character
-                else "No character selected."
+                else f"No {self._subject_label} selected."
             )
             empty.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
             empty.setWordWrap(True)
@@ -1929,7 +2070,7 @@ class AnimationPage(QWidget):
             self._stop_playback(ease=False)
         if self._editing_id == anim_id:
             self._editing_id = None
-        database.delete_character_ik_animation(anim_id)
+        self._anim_delete(anim_id)
         self._refresh_animation_list()
         self._refresh_status(f"Deleted '{row['name']}'")
 
@@ -1944,6 +2085,7 @@ class AnimationPage(QWidget):
         self.duration_spin.setValue(duration)
         self.fps_spin.setValue(fps)
         self.loop_check.setChecked(loop)
+        # keep variant selections as-is (user may want same face/hand setup)
         self.speed_spin.setValue(1.0)
         self.time_spin.setValue(0.0)
 
@@ -2026,9 +2168,9 @@ class AnimationPage(QWidget):
         payload = {"version": 1, "speed": meta["speed"], "keyframes": self._kf}
         anim_id: int | None = None
         if self._editing_id is not None:
-            existing = database.get_character_ik_animation(int(self._editing_id))
+            existing = self._anim_get(int(self._editing_id))
             if existing is not None:
-                database.update_character_ik_animation(
+                self._anim_update(
                     int(self._editing_id),
                     meta["name"],
                     meta["type"],
@@ -2043,7 +2185,7 @@ class AnimationPage(QWidget):
             else:
                 self._editing_id = None
         if anim_id is None:
-            anim_id = database.create_character_ik_animation(
+            anim_id = self._anim_create(
                 int(character_id),
                 meta["name"],
                 meta["type"],
@@ -2057,7 +2199,7 @@ class AnimationPage(QWidget):
             self._refresh_status(f"Saved '{meta['name']}'")
         self._refresh_animation_list()
         self.sidebar_tabs.setCurrentIndex(0)
-        saved = database.get_character_ik_animation(int(anim_id))
+        saved = self._anim_get(int(anim_id))
         if saved is not None:
             self._play_animation_row(saved)
 
@@ -2081,8 +2223,7 @@ class AnimationPage(QWidget):
                 widget.deleteLater()
         if not self._kf:
             empty = QLabel(
-                "No keyframes yet.\nPose the character on the canvas and click"
-                " 📷 Add Keyframe, or ⚡ Generate."
+                "No keyframes yet.\nPose the character on the canvas and click + Add Keyframe."
             )
             empty.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
             empty.setWordWrap(True)
@@ -2156,7 +2297,7 @@ class AnimationPage(QWidget):
             end: [round(pos[0], 2), round(pos[1], 2)]
             for end, pos in self._eff.items()
         }
-        return {
+        pose = {
             "t": round(float(t), 3),
             "root": [
                 round(self._root_offset[0], 2),
@@ -2165,6 +2306,11 @@ class AnimationPage(QWidget):
             "bones": bones,
             "effs": effs,
         }
+        # Store part-variant switches (mouth/eyes/hands) so they animate over time.
+        parts = {g: v for g, v in (self._variant_selection or {}).items() if v}
+        if parts:
+            pose["parts"] = parts
+        return pose
 
     def _apply_keyframe_to_targets(self, kf: dict) -> None:
         """Ease the canvas toward a keyframe's pose (used when editing)."""
@@ -2176,8 +2322,158 @@ class AnimationPage(QWidget):
         }
         for end, pos in (kf.get("effs") or {}).items():
             self._eff_target[end] = (float(pos[0]), float(pos[1]))
+        self._apply_variant_state(kf.get("parts") or {})
         self._needs_frames = True
         self._update_timer_running()
+
+    def _rebuild_variant_groups(self) -> None:
+        """Discover swappable part groups from DB mapping (fallback to built-in detection)."""
+        names = set(self._part_crops.keys()) | set(self._part_visible.keys())
+        # also include parts referenced by bone images
+        for recs in (self._bone_images or {}).values():
+            for r in recs:
+                pn = r.get("part")
+                if pn:
+                    names.add(pn)
+
+        groups: dict[str, list[str]] = {}
+
+        # 1) Prefer explicit mapping saved in DB (blueprint/character part groups)
+        db_groups: dict[str, list[str]] = {}
+        try:
+            subject_id = int((self._character or {}).get("id") or 0)
+        except Exception:
+            subject_id = 0
+        if subject_id > 0:
+            try:
+                if getattr(self, "_subject_label", "character") == "blueprint":
+                    rows = database.list_blueprint_part_groups(subject_id)
+                else:
+                    rows = database.list_character_part_groups(subject_id)
+                for r in rows:
+                    g = str(r["group_name"] or "").strip()
+                    pn = str(r["part_name"] or "").strip()
+                    if not g or not pn:
+                        continue
+                    # keep only parts that exist on this subject (safe for copied chars)
+                    if pn not in names:
+                        continue
+                    db_groups.setdefault(g, [])
+                    if pn not in db_groups[g]:
+                        db_groups[g].append(pn)
+            except Exception:
+                db_groups = {}
+
+        if db_groups:
+            groups = {g: opts for g, opts in db_groups.items() if len(opts) >= 1}
+        else:
+            # 2) Fallback: built-in detection from part names (backward compatible)
+            mouth = [n for n in names if n.startswith("lip_")]
+            mouth_order = ["lip_idle", "lip_happy", "lip_angry", "lip_scared", "lip_shocked"]
+            mouth_opts = [n for n in mouth_order if n in names] + sorted([n for n in mouth if n not in mouth_order])
+            if mouth_opts:
+                groups["Mouth"] = mouth_opts
+
+            eyes = []
+            for n in ["head-open-eye", "head-close-eye", "eyes-open", "eye-close", "eyes_open", "eye_close"]:
+                if n in names and n not in eyes:
+                    eyes.append(n)
+            for n in sorted(names):
+                nl = n.lower()
+                if ("eye" in nl) and n not in eyes:
+                    eyes.append(n)
+            if eyes:
+                groups["Eyes"] = eyes
+
+            left_hand = [n for n in ["hand_left_open", "hand_left_close", "hand_left_point"] if n in names]
+            left_hand += sorted([n for n in names if n.startswith("hand_left_") and n not in left_hand and "upper" not in n and "lower" not in n])
+            if left_hand:
+                groups["Left Hand"] = left_hand
+
+            right_hand = [n for n in ["hand_right_open", "hand_right_close", "hand_right_point"] if n in names]
+            right_hand += sorted([n for n in names if n.startswith("hand_right_") and n not in right_hand and "upper" not in n and "lower" not in n])
+            if right_hand:
+                groups["Right Hand"] = right_hand
+
+        # keep groups with at least 1 option
+        self._variant_groups = {g: opts for g, opts in groups.items() if len(opts) >= 1}
+
+        # prune selections that no longer exist
+        for g, v in list(self._variant_selection.items()):
+            if g not in self._variant_groups or (v and v not in self._variant_groups[g]):
+                self._variant_selection.pop(g, None)
+
+        # default selections
+        defaults = {
+            "Mouth": "lip_idle",
+            "Eyes": "head-open-eye" if "head-open-eye" in names else ("eyes-open" if "eyes-open" in names else None),
+            "Left Hand": "hand_left_open" if "hand_left_open" in names else None,
+            "Right Hand": "hand_right_open" if "hand_right_open" in names else None,
+        }
+        for g, opts in self._variant_groups.items():
+            if g in self._variant_selection:
+                continue
+            dv = defaults.get(g)
+            if dv and dv in opts:
+                self._variant_selection[g] = dv
+            else:
+                self._variant_selection[g] = opts[0]
+
+    def _apply_variant_state(self, parts: dict | None) -> None:
+        """Apply variant selections from a keyframe pose."""
+        parts = parts or {}
+        for g in self._variant_groups.keys():
+            if g in parts and parts[g] in self._variant_groups.get(g, []):
+                self._variant_selection[g] = parts[g]
+            elif g not in self._variant_selection and self._variant_groups.get(g):
+                # keep current/default
+                pass
+        self._sync_variant_combos()
+
+    def _sync_variant_combos(self) -> None:
+        combos = getattr(self, "_variant_combos", None) or {}
+        for g, combo in combos.items():
+            val = self._variant_selection.get(g, "")
+            if not hasattr(combo, "blockSignals"):
+                continue
+            combo.blockSignals(True)
+            # find data match
+            idx = combo.findData(val)
+            if idx < 0:
+                idx = 0
+            combo.setCurrentIndex(idx)
+            combo.blockSignals(False)
+
+    def _on_variant_changed(self, group: str, _index: int) -> None:
+        combo = (getattr(self, "_variant_combos", None) or {}).get(group)
+        if combo is None:
+            return
+        val = combo.currentData()
+        if val:
+            self._variant_selection[group] = str(val)
+        else:
+            self._variant_selection.pop(group, None)
+        self._needs_frames = True
+        self._refresh_preview()
+
+    def _reload_variant_groups_ui(self) -> None:
+        # Used in blueprint animation tab after editing Part Groups.
+        self._rebuild_variant_groups()
+        self._rebuild_variant_ui()
+        self._needs_frames = True
+        self._refresh_preview()
+
+    def _current_variant_parts(self) -> dict[str, str]:
+        return dict(self._variant_selection)
+
+    def _is_part_active_for_variants(self, part: str | None) -> bool:
+        if not part:
+            return True
+        # If this part belongs to a variant group, only show when selected.
+        for g, opts in (self._variant_groups or {}).items():
+            if part in opts:
+                return self._variant_selection.get(g) == part
+        return True
 
     # ------------------------------------------------- pose generators
     def _limb(self, side: str, part: str) -> IKChain | None:
@@ -2223,9 +2519,9 @@ class AnimationPage(QWidget):
         """Procedural keyframe template for an animation type."""
         k = self._pose_scale()
         if anim_type == "Walking":
-            return self._gen_walk_like(duration, 16 * k, 14 * k, 4 * k, 9 * k)
+            return self._gen_walk_like(duration, k, speed="walk")
         if anim_type == "Running":
-            return self._gen_walk_like(duration, 26 * k, 22 * k, 7 * k, 16 * k)
+            return self._gen_walk_like(duration, k, speed="run")
         if anim_type == "Dancing":
             return self._gen_dancing(duration, k)
         if anim_type == "Crying":
@@ -2243,78 +2539,126 @@ class AnimationPage(QWidget):
         # Custom (and fallback): a single rest-pose keyframe to build on.
         return [self._blank_pose(0.0)]
 
-    def _gen_walk_like(
-        self, duration: float, arm_amp: float, foot_amp: float, bob: float, lift: float
-    ) -> list[dict]:
-        """Walk/run cycle: opposite arm/leg swings with a body bob.
+    def _gen_walk_like(self, duration: float, k: float, speed: str = "walk") -> list[dict]:
+        """Walk/run cycle with opposite arm-leg swing, bob, and secondary motion.
 
         The loop wrap (last -> first keyframe) is interpolated by the
         playback sampler, so no duplicate final keyframe is needed.
         """
-        keys = []
-        n = 4
+        is_run = speed == "run"
+        n = 8
+        arm_amp = (24.0 if is_run else 16.0) * k
+        foot_amp = (20.0 if is_run else 14.0) * k
+        bob = (9.0 if is_run else 4.5) * k
+        lift = (18.0 if is_run else 9.0) * k
+        sway = (4.0 if is_run else 2.5) * k
+        head_nod = (3.0 if is_run else 1.8) * k
+
         left_hand = self._limb("left", "hand")
         right_hand = self._limb("right", "hand")
         left_foot = self._limb("left", "foot")
         right_foot = self._limb("right", "foot")
+        head = self._limb("", "head")
+
+        keys: list[dict] = []
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
             s = math.sin(ph)
-            root_dy = bob * math.cos(2.0 * ph)
+            c = math.cos(ph)
+            # Double-bounce for walk/run; stronger for run.
+            root_dy = bob * (0.35 + 0.65 * abs(math.cos(2.0 * ph))) * (-1.0 if is_run else -0.8)
+            root_dx = sway * s * (0.6 if is_run else 0.4)
+
             if left_hand is not None:
+                # Arms swing opposite legs; slight elbow bend feel via Y arc.
                 p["effs"][left_hand.end] = self._eff_at(
-                    left_hand, s * arm_amp, -2.0 - abs(math.cos(ph)) * 2.0
+                    left_hand,
+                    s * arm_amp,
+                    -4.0 * k - abs(c) * (7.0 if is_run else 4.0) * k,
                 )
             if right_hand is not None:
                 p["effs"][right_hand.end] = self._eff_at(
-                    right_hand, -s * arm_amp, -2.0 - abs(math.cos(ph)) * 2.0
+                    right_hand,
+                    -s * arm_amp,
+                    -4.0 * k - abs(c) * (7.0 if is_run else 4.0) * k,
                 )
-            # Feet stay planted in world space: cancel the root bob in the
-            # root-local target (-root_dy), and lift while swinging forward.
+
+            # Feet stay planted in world space: cancel root bob in local target.
             if left_foot is not None:
+                forward = -s  # phase opposite to left hand
                 p["effs"][left_foot.end] = self._eff_at(
-                    left_foot, -s * foot_amp, -root_dy - lift * max(0.0, -s)
+                    left_foot,
+                    forward * foot_amp,
+                    -root_dy - lift * max(0.0, forward) * (0.7 + 0.3 * max(0.0, -c)),
                 )
             if right_foot is not None:
+                forward = s
                 p["effs"][right_foot.end] = self._eff_at(
-                    right_foot, s * foot_amp, -root_dy - lift * max(0.0, s)
+                    right_foot,
+                    forward * foot_amp,
+                    -root_dy - lift * max(0.0, forward) * (0.7 + 0.3 * max(0.0, c)),
                 )
-            p["root"] = [0.0, round(root_dy, 2)]
+
+            if head is not None:
+                p["effs"][head.end] = self._eff_at(head, -root_dx * 0.4, head_nod * abs(math.sin(2.0 * ph)))
+
+            p["root"] = [round(root_dx, 2), round(root_dy, 2)]
             keys.append(p)
         return keys
 
     def _gen_dancing(self, duration: float, k: float) -> list[dict]:
-        """Side-to-side sway with alternating raised arms and head tilt."""
-        keys = []
-        n = 6
+        """Side-to-side groove with bounce, alternating arms, and head sway."""
+        keys: list[dict] = []
+        n = 8
         left_hand = self._limb("left", "hand")
         right_hand = self._limb("right", "hand")
+        left_foot = self._limb("left", "foot")
+        right_foot = self._limb("right", "foot")
         head = self._limb("", "head")
-        raise_ = 42.0 * k
-        sway = 12.0 * k
+        sway = 14.0 * k
+        raise_ = 48.0 * k
+        bob = 6.0 * k
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
             s = math.sin(ph)
+            c = math.cos(ph)
+            root_dx = sway * s
+            root_dy = -bob * abs(math.sin(2.0 * ph))
+
             if left_hand is not None:
+                up = max(0.0, s)
                 p["effs"][left_hand.end] = self._eff_at(
-                    left_hand, s * 8.0 * k, -raise_ * max(0.0, s)
+                    left_hand,
+                    10.0 * k * s,
+                    -raise_ * up + 8.0 * k * (1.0 - up),
                 )
             if right_hand is not None:
+                up = max(0.0, -s)
                 p["effs"][right_hand.end] = self._eff_at(
-                    right_hand, s * 8.0 * k, -raise_ * max(0.0, -s)
+                    right_hand,
+                    10.0 * k * s,
+                    -raise_ * up + 8.0 * k * (1.0 - up),
                 )
+
+            # small foot shift to sell groove while keeping planted feel
+            if left_foot is not None:
+                p["effs"][left_foot.end] = self._eff_at(left_foot, 4.0 * k * s, -root_dy)
+            if right_foot is not None:
+                p["effs"][right_foot.end] = self._eff_at(right_foot, 4.0 * k * s, -root_dy)
+
             if head is not None:
-                p["effs"][head.end] = self._eff_at(head, 10.0 * k * s, 0.0)
-            p["root"] = [round(sway * s, 2), 0.0]
+                p["effs"][head.end] = self._eff_at(head, 10.0 * k * s, -2.0 * k * abs(c))
+
+            p["root"] = [round(root_dx, 2), round(root_dy, 2)]
             keys.append(p)
         return keys
 
     def _gen_crying(self, duration: float, k: float) -> list[dict]:
-        """Hands up at the face, head bowed, trembling."""
-        keys = []
-        n = 4
+        """Hands at face, bowed head, small sobbing tremble."""
+        keys: list[dict] = []
+        n = 6
         left_hand = self._limb("left", "hand")
         right_hand = self._limb("right", "hand")
         head = self._limb("", "head")
@@ -2322,119 +2666,154 @@ class AnimationPage(QWidget):
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
-            tremble = math.sin(ph) * 2.0 * k
+            tremble = math.sin(ph * 2.0) * 2.5 * k
+            sob = (1.0 + math.sin(ph)) * 1.5 * k
             if left_hand is not None:
                 p["effs"][left_hand.end] = [
-                    round(head_rest[0] - 12.0 * k + tremble, 2),
-                    round(head_rest[1] + 16.0 * k, 2),
+                    round(head_rest[0] - 13.0 * k + tremble, 2),
+                    round(head_rest[1] + 18.0 * k + sob, 2),
                 ]
             if right_hand is not None:
                 p["effs"][right_hand.end] = [
-                    round(head_rest[0] + 12.0 * k - tremble, 2),
-                    round(head_rest[1] + 16.0 * k, 2),
+                    round(head_rest[0] + 13.0 * k - tremble, 2),
+                    round(head_rest[1] + 18.0 * k + sob, 2),
                 ]
             if head is not None:
-                p["effs"][head.end] = self._eff_at(head, tremble * 0.5, 5.0 * k)
+                p["effs"][head.end] = self._eff_at(head, tremble * 0.4, 7.0 * k + sob * 0.5)
+            p["root"] = [round(tremble * 0.2, 2), round(2.0 * k + sob * 0.2, 2)]
             keys.append(p)
         return keys
 
     def _gen_talking(self, duration: float, k: float) -> list[dict]:
-        """Gesturing hand with small head nods."""
-        keys = []
-        n = 4
+        """Natural talking gesture with head nods and subtle body motion."""
+        keys: list[dict] = []
+        n = 6
         hand = self._limb("right", "hand") or self._limb("left", "hand")
+        other = self._limb("left", "hand") if hand and "right" in hand.end.lower() else self._limb("right", "hand")
         head = self._limb("", "head")
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
             s = math.sin(ph)
+            c = math.cos(ph)
             if hand is not None:
                 p["effs"][hand.end] = self._eff_at(
-                    hand, 12.0 * k * s, -10.0 * k - 4.0 * k * math.cos(ph)
+                    hand,
+                    14.0 * k * s,
+                    -14.0 * k - 6.0 * k * max(0.0, c),
                 )
+            if other is not None:
+                p["effs"][other.end] = self._eff_at(other, -4.0 * k * s, 4.0 * k + 2.0 * k * abs(s))
             if head is not None:
-                p["effs"][head.end] = self._eff_at(head, 3.0 * k * s, 2.0 * k * math.cos(ph))
+                p["effs"][head.end] = self._eff_at(head, 4.0 * k * s, 2.5 * k * (1.0 - c))
+            p["root"] = [round(1.5 * k * s, 2), 0.0]
             keys.append(p)
         return keys
 
     def _gen_handshake(self, duration: float, k: float) -> list[dict]:
-        """Extended hand performing the handshake shake."""
-        keys = []
-        n = 4
+        """Extended arm handshake with a friendly shake."""
+        keys: list[dict] = []
+        n = 6
         hand = self._limb("right", "hand") or self._limb("left", "hand")
+        other = self._limb("left", "hand") if hand and "right" in hand.end.lower() else self._limb("right", "hand")
+        head = self._limb("", "head")
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
-            shake = 3.0 * k * math.sin(2.0 * ph)
+            shake = 6.0 * k * math.sin(3.0 * ph)
             if hand is not None:
-                p["effs"][hand.end] = self._eff_at(hand, 34.0 * k, 8.0 * k + shake)
+                p["effs"][hand.end] = self._eff_at(hand, 38.0 * k, 10.0 * k + shake)
+            if other is not None:
+                p["effs"][other.end] = self._eff_at(other, -4.0 * k, 6.0 * k)
+            if head is not None:
+                p["effs"][head.end] = self._eff_at(head, 2.0 * k, 1.5 * k)
+            p["root"] = [round(2.0 * k, 2), 0.0]
             keys.append(p)
         return keys
 
     def _gen_jumping(self, duration: float, k: float) -> list[dict]:
-        """Crouch -> launch -> apex -> landing, arms swing overhead."""
-        left_hand = self._limb("left", "hand")
-        right_hand = self._limb("right", "hand")
-        poses = [
-            (14.0, 6.0, 10.0),     # crouch, arms low
-            (-30.0, -10.0, -34.0),  # launch, arms swing up
-            (-40.0, -14.0, -52.0),  # apex, arms high
-            (10.0, 4.0, 8.0),      # landing, arms settle
-        ]
-        keys = []
-        for i, (root_dy, hand_dx, hand_dy) in enumerate(poses):
-            p = self._blank_pose(duration * i / len(poses))
-            p["root"] = [0.0, round(root_dy * k, 2)]
-            if left_hand is not None:
-                p["effs"][left_hand.end] = self._eff_at(
-                    left_hand, hand_dx * k, hand_dy * k
-                )
-            if right_hand is not None:
-                p["effs"][right_hand.end] = self._eff_at(
-                    right_hand, -hand_dx * k, hand_dy * k
-                )
-            keys.append(p)
-        return keys
-
-    def _gen_sitting(self, duration: float, k: float) -> list[dict]:
-        """Seated hold: body lowered, knees bent forward, hands in lap."""
+        """Crouch -> launch -> apex -> fall -> land -> recover."""
         left_hand = self._limb("left", "hand")
         right_hand = self._limb("right", "hand")
         left_foot = self._limb("left", "foot")
         right_foot = self._limb("right", "foot")
-        root_dy = 20.0 * k
-        p = self._blank_pose(0.0)
-        p["root"] = [0.0, round(root_dy, 2)]
-        # Feet stay at ground level in world space: cancel the root offset.
-        if left_foot is not None:
-            p["effs"][left_foot.end] = self._eff_at(left_foot, -10.0 * k, -root_dy)
-        if right_foot is not None:
-            p["effs"][right_foot.end] = self._eff_at(right_foot, 10.0 * k, -root_dy)
-        if left_hand is not None:
-            p["effs"][left_hand.end] = self._eff_at(left_hand, 6.0 * k, 10.0 * k)
-        if right_hand is not None:
-            p["effs"][right_hand.end] = self._eff_at(right_hand, -6.0 * k, 10.0 * k)
-        hold = self._blank_pose(duration)
-        hold["root"] = list(p["root"])
-        hold["effs"] = {name: list(pos) for name, pos in p["effs"].items()}
-        return [p, hold]
+        # (t fraction, root_dy, hand_dy, foot_tuck)
+        phases = [
+            (0.00, 10.0, 10.0, 0.0),   # settle
+            (0.18, 18.0, 14.0, -2.0),  # crouch
+            (0.35, -28.0, -45.0, 6.0), # launch
+            (0.55, -42.0, -58.0, 10.0),# apex
+            (0.72, -18.0, -20.0, 4.0), # fall
+            (0.88, 14.0, 8.0, -1.0),   # land
+        ]
+        keys: list[dict] = []
+        for frac, root_dy, hand_dy, foot_tuck in phases:
+            p = self._blank_pose(duration * frac)
+            p["root"] = [0.0, round(root_dy * k, 2)]
+            if left_hand is not None:
+                p["effs"][left_hand.end] = self._eff_at(left_hand, 8.0 * k, hand_dy * k)
+            if right_hand is not None:
+                p["effs"][right_hand.end] = self._eff_at(right_hand, -8.0 * k, hand_dy * k)
+            # keep feet under body; tuck slightly at apex
+            if left_foot is not None:
+                p["effs"][left_foot.end] = self._eff_at(left_foot, -4.0 * k, -root_dy * k + foot_tuck * k)
+            if right_foot is not None:
+                p["effs"][right_foot.end] = self._eff_at(right_foot, 4.0 * k, -root_dy * k + foot_tuck * k)
+            keys.append(p)
+        return keys
+
+    def _gen_sitting(self, duration: float, k: float) -> list[dict]:
+        """Natural sit: lower body, bend knees forward, hands rest."""
+        left_hand = self._limb("left", "hand")
+        right_hand = self._limb("right", "hand")
+        left_foot = self._limb("left", "foot")
+        right_foot = self._limb("right", "foot")
+        head = self._limb("", "head")
+
+        def pose_at(frac: float, root_dy: float, foot_fwd: float, hand_dy: float) -> dict:
+            p = self._blank_pose(duration * frac)
+            p["root"] = [0.0, round(root_dy * k, 2)]
+            # Keep feet planted in world space by canceling root offset.
+            if left_foot is not None:
+                p["effs"][left_foot.end] = self._eff_at(left_foot, -foot_fwd * k, -root_dy * k)
+            if right_foot is not None:
+                p["effs"][right_foot.end] = self._eff_at(right_foot, foot_fwd * k, -root_dy * k)
+            if left_hand is not None:
+                p["effs"][left_hand.end] = self._eff_at(left_hand, 8.0 * k, hand_dy * k)
+            if right_hand is not None:
+                p["effs"][right_hand.end] = self._eff_at(right_hand, -8.0 * k, hand_dy * k)
+            if head is not None:
+                p["effs"][head.end] = self._eff_at(head, 0.0, 2.0 * k)
+            return p
+
+        start = pose_at(0.0, 0.0, 0.0, 0.0)
+        mid = pose_at(0.35, 12.0, 8.0, 8.0)
+        sit = pose_at(0.7, 24.0, 14.0, 14.0)
+        hold = pose_at(1.0, 24.0, 14.0, 14.0)
+        return [start, mid, sit, hold]
 
     def _gen_waving(self, duration: float, k: float) -> list[dict]:
-        """Raised hand waving side to side."""
-        keys = []
-        n = 4
+        """Friendly wave: raised hand swings side-to-side with small body motion."""
+        keys: list[dict] = []
+        n = 6
         hand = self._limb("right", "hand") or self._limb("left", "hand")
+        other = self._limb("left", "hand") if hand and "right" in hand.end.lower() else self._limb("right", "hand")
         head = self._limb("", "head")
         for i in range(n):
             p = self._blank_pose(duration * i / n)
             ph = 2.0 * math.pi * i / n
             s = math.sin(ph)
             if hand is not None:
-                p["effs"][hand.end] = self._eff_at(hand, 12.0 * k * s, -44.0 * k)
+                # Raised and waving
+                p["effs"][hand.end] = self._eff_at(hand, 16.0 * k * s, -46.0 * k + 4.0 * k * abs(s))
+            if other is not None:
+                p["effs"][other.end] = self._eff_at(other, -2.0 * k, 4.0 * k)
             if head is not None:
-                p["effs"][head.end] = self._eff_at(head, 4.0 * k * s, -2.0 * k)
+                p["effs"][head.end] = self._eff_at(head, 3.0 * k * s, -1.0 * k)
+            p["root"] = [round(1.5 * k * s, 2), round(-1.0 * k, 2)]
             keys.append(p)
         return keys
+
 
     def _on_show_parts_toggled(self, checked: bool) -> None:
         self._show_body_parts = bool(checked)
@@ -2462,54 +2841,157 @@ class AnimationPage(QWidget):
     def _on_blink_interval_changed(self, value: float) -> None:
         self._eye_blink_interval = float(value)
 
+    def _is_bone_locked(self, bone_name: str) -> bool:
+        return bone_name in self._locked_bones
+
+    def _chain_containing_bone(self, bone_name: str) -> IKChain | None:
+        for ch in self._chains:
+            if bone_name in ch.bones():
+                return ch
+        return None
+
+    def _set_bone_locked(self, bone_name: str, locked: bool) -> None:
+        if locked:
+            self._locked_bones.add(bone_name)
+        else:
+            self._locked_bones.discard(bone_name)
+
+        ch = self._chain_containing_bone(bone_name)
+        if ch is not None:
+            has_bad_seg = any(
+                self._seg_len.get(b, 0.0) < 1e-6
+                for b in (ch.seg_a, ch.seg_b) if b
+            )
+            ch.draggable = (not any(b in self._locked_bones for b in ch.bones())) and (not has_bad_seg)
+            if locked and self._drag_chain and self._drag_chain.end == ch.end:
+                self._drag_chain = None
+
+
+
+    def _rebuild_variant_ui(self) -> None:
+        """Build dropdowns for mouth/eyes/hands variant switching."""
+        container = getattr(self, "variants_container", None)
+        layout = getattr(self, "variants_layout", None)
+        if container is None or layout is None:
+            return
+        # clear
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self._variant_combos = {}
+
+        if not self._variant_groups:
+            lbl = QLabel("No part-variant groups found. Blueprint > Part Groups me groups banao, phir Reload dabao.")
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+            layout.addWidget(lbl)
+            return
+
+        for group, options in self._variant_groups.items():
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            label = QLabel(group)
+            label.setStyleSheet(f"color: {TEXT}; font-size: 12px;")
+            label.setFixedWidth(80)
+            row.addWidget(label)
+
+            combo = QComboBox()
+            combo.setStyleSheet(COMBO_STYLE)
+            for part in options:
+                combo.addItem(part, part)
+            # set selection
+            sel = self._variant_selection.get(group)
+            if sel:
+                idx = combo.findData(sel)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            combo.currentIndexChanged.connect(lambda i, g=group: self._on_variant_changed(g, i))
+            row.addWidget(combo, 1)
+
+            wrap = QWidget()
+            wrap.setLayout(row)
+            layout.addWidget(wrap)
+            self._variant_combos[group] = combo
+
     def _refresh_chain_list(self) -> None:
-        """Rebuild the draggable-parts overview in the sidebar."""
+        # Rebuild the bone list in the sidebar (all bones).
         while self.chains_list_layout.count():
             item = self.chains_list_layout.takeAt(0)
             widget = item.widget()
             if widget:
                 widget.deleteLater()
 
-        if not self._chains:
-            empty = QLabel("No IK chains found")
+        names = [b["bone_name"] for b in self._bones] if self._bones else []
+        if not names:
+            empty = QLabel("No bones found")
             empty.setStyleSheet(f"color: {MUTED}; font-size: 13px;")
             empty.setWordWrap(True)
             self.chains_list_layout.addWidget(empty)
             return
 
-        for chain in self._chains:
+        for bone_name in names:
             row = QFrame()
-            icon = "✋" if "hand" in chain.label.lower() else (
-                "🦶" if ("foot" in chain.label.lower() or "leg" in chain.label.lower()) else "🙂"
-            )
-            if not chain.draggable:
-                text = f"🔒 {chain.label}"
-                row.setToolTip("Locked in the Skeleton tab")
-                row.setStyleSheet(ROW_STYLE)
+            locked = self._is_bone_locked(bone_name)
+            selected = (self._highlight_end == bone_name)
+            row.setStyleSheet(ROW_SELECTED_STYLE if selected else ROW_STYLE)
+            row.setCursor(Qt.PointingHandCursor)
+
+            ch = self._chain_containing_bone(bone_name)
+            is_end = bool(ch is not None and bone_name == ch.end)
+            can_drag = bool(is_end and ch and ch.draggable and not locked)
+            if can_drag:
+                hint_text = "drag"
+                tip = f"Drag {bone_name} on canvas (IK). Click row to highlight."
+            elif is_end and ch and not ch.draggable:
+                hint_text = "locked" if locked else "n/a"
+                tip = f"{bone_name} (IK end). {'Locked for animation.' if locked else 'Not draggable.'}"
+            elif ch is not None:
+                hint_text = "locked" if locked else "chain"
+                tip = f"{bone_name} (part of IK chain '{ch.label}'). Lock here applies to animation tab only."
             else:
-                text = f"{icon} {chain.label}"
-                selected = chain.end == self._highlight_end
-                row.setStyleSheet(ROW_SELECTED_STYLE if selected else ROW_STYLE)
-                row.setCursor(Qt.PointingHandCursor)
-                row.setToolTip(f"Drag {chain.label} on the canvas to pose it")
+                hint_text = "locked" if locked else "bone"
+                tip = f"{bone_name}. Lock here applies to animation tab only."
+
+            row.setToolTip(tip)
             layout = QHBoxLayout(row)
             layout.setContentsMargins(8, 5, 8, 5)
-            label = QLabel(text)
-            label.setStyleSheet(
-                f"color: {'#94a3b8' if not chain.draggable else TEXT}; font-size: 13px;"
-            )
+
+            label = QLabel(bone_name)
+            label.setStyleSheet(f"color: {'#94a3b8' if locked else TEXT}; font-size: 13px;")
             layout.addWidget(label)
             layout.addStretch()
-            hint = QLabel("drag" if chain.draggable else "locked")
+
+            lock_btn = QPushButton("??" if locked else "??")
+            lock_btn.setFixedSize(28, 24)
+            lock_btn.setCursor(Qt.PointingHandCursor)
+            lock_btn.setToolTip("Unlock bone for animation" if locked else "Lock bone for animation (animation tab only)")
+            lock_btn.setStyleSheet(
+                "QPushButton { background: transparent; border: 1px solid #334155; border-radius: 4px; color: #e2e8f0; }"
+                "QPushButton:hover { background: #334155; }"
+            )
+            lock_btn.clicked.connect(lambda _=False, bn=bone_name: self._on_bone_lock_toggled(bn))
+            layout.addWidget(lock_btn)
+
+            hint = QLabel(hint_text)
             hint.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
             layout.addWidget(hint)
+
             row.mousePressEvent = (  # type: ignore[method-assign]
-                lambda event, ch=chain: self._on_chain_row_clicked(ch)
+                lambda event, bn=bone_name: self._on_bone_row_clicked(bn)
             )
             self.chains_list_layout.addWidget(row)
 
-    def _on_chain_row_clicked(self, chain: IKChain) -> None:
-        self._highlight_end = None if chain.end == self._highlight_end else chain.end
+    def _on_bone_row_clicked(self, bone_name: str) -> None:
+        # Highlight bone; if it's an IK end, this also highlights the effector ring.
+        self._highlight_end = None if self._highlight_end == bone_name else bone_name
+        self._refresh_chain_list()
+        self._refresh_preview()
+
+    def _on_bone_lock_toggled(self, bone_name: str) -> None:
+        # Animation-tab-only lock. Does not write to skeleton/blueprint.
+        self._set_bone_locked(bone_name, not self._is_bone_locked(bone_name))
         self._refresh_chain_list()
         self._refresh_preview()
 

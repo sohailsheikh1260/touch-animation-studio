@@ -673,28 +673,30 @@ class PreviewEditorMixin:
         except Exception:
             return []
 
-    def _character_anim_for_clip(self, cid: int, anim_name: str) -> dict | None:
+    def _character_anim_for_clip(self, cid: int, anim_name: str):
         """The animation row assigned to a character clip.
 
-        IK keyframe animations (the ones created/played in the Character
-        Details Animation tab) win; procedural walk-cycle presets are the
-        fallback - so importing a character into a project plays the exact same
-        animation the character details page plays.
+        Prefer an exact name match (IK keyframe animations first, then
+        procedural walk-cycle presets). Fall back to the first available
+        animation so imported characters still move.
         """
+        def _name(row):
+            try:
+                return row["name"]
+            except Exception:
+                return None
+
         ik_anims = self._cached_ik_anims(cid)
-        anim = None
+        anims = self._cached_anims(cid)
+
         for a in ik_anims:
-            if a.get("name") == anim_name:
-                anim = a
-                break
-        if anim is None and ik_anims:
-            anim = ik_anims[0]
-        if anim is None:
-            anims = self._cached_anims(cid)
-            for a in anims:
-                if a.get("name") == anim_name:
-                    anim = a
-                    break
-            if anim is None and anims:
-                anim = anims[0]
-        return anim
+            if _name(a) == anim_name:
+                return a
+        for a in anims:
+            if _name(a) == anim_name:
+                return a
+        if ik_anims:
+            return ik_anims[0]
+        if anims:
+            return anims[0]
+        return None

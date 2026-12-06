@@ -10,6 +10,7 @@ secrets.json
 backgrounds/
 audios/
 markers/
+character_blueprints/
 
 # uv & Virtual Environments
 .venv/

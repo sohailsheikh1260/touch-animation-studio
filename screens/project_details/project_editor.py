@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -357,6 +358,31 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
             f"color: {TEXT}; font-size: 14px; font-weight: bold; {PANEL_LABEL_STYLE}"
         )
         header.addWidget(caption)
+        self._scene_overview_label = QLabel("")
+        self._scene_overview_label.setStyleSheet(
+            f"color: {MUTED}; font-size: 11px;"
+        )
+        self._scene_overview_label.setToolTip(
+            "Scene blocks come from the script linked to this project. "
+            "Drag the middle to move a block, or drag its left/right edge "
+            "to change start/end. A scene may start exactly where the "
+            "previous one ends, but scenes never overlap."
+        )
+        header.addWidget(self._scene_overview_label)
+        self._add_scene_btn = QPushButton("＋ Add Scene")
+        self._add_scene_btn.setCursor(Qt.PointingHandCursor)
+        self._add_scene_btn.setToolTip(
+            "Add a new scene to the linked script (after the last scene "
+            "or at the playhead)"
+        )
+        self._add_scene_btn.setStyleSheet(
+            "QPushButton { background-color: #0e7490; color: #f8fafc;"
+            "  border: none; border-radius: 6px; padding: 3px 10px;"
+            "  font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #0891b2; }"
+        )
+        self._add_scene_btn.clicked.connect(self._on_add_scene_from_timeline)
+        header.addWidget(self._add_scene_btn)
         header.addStretch()
         self._timeline_toggle_btn = QPushButton("▾ Collapse")
         self._timeline_toggle_btn.setCursor(Qt.PointingHandCursor)
@@ -391,6 +417,7 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         self.timeline.on_play_toggle = self._on_play_toggle
         self.timeline.on_remove_selected = self._on_remove_selected
         self.timeline.on_drag_end = self._flush_deferred
+        self.timeline.on_scene_range_change = self._on_scene_range_changed
         scroll = TimelineScroll(self.timeline)
         scroll.setWidgetResizable(False)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -520,6 +547,21 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         spacer = QWidget()
         spacer.setFixedHeight(self.timeline.RULER_H)
         self._track_btn_col.addWidget(spacer)
+        # One small label per scene lane keeps the overview rows identifiable
+        # when legacy overlapping scenes need more than one row.
+        for lane_index in range(self.timeline.scene_lane_count()):
+            lane_row = QWidget()
+            lane_row.setFixedHeight(self.timeline.SCENE_LANE_H)
+            lane_layout = QHBoxLayout(lane_row)
+            lane_layout.setContentsMargins(2, 0, 2, 0)
+            lane_layout.setSpacing(0)
+            lane_label = QLabel("🎬" if lane_index == 0 else f"S{lane_index + 1}")
+            lane_label.setStyleSheet(
+                "color: #38bdf8; font-size: 10px; font-weight: bold;"
+            )
+            lane_label.setToolTip(f"Script scenes — row {lane_index + 1}")
+            lane_layout.addWidget(lane_label)
+            self._track_btn_col.addWidget(lane_row)
         num_scene = self.timeline.num_scene_tracks()
         for ti in range(num_scene):
             row = QWidget()
@@ -617,6 +659,7 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
             else:
                 self.timeline.scene_clips.append(clip)
         self.timeline._refresh_size()
+        self._load_scene_ranges()
         self._fit_timeline_height()
         self._rebuild_track_buttons()
         # Prefill the Tools tab's Save Scene range with the whole timeline.
@@ -679,7 +722,11 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
             return
         self._persist_dirty = False
         self._persist_clips()
+        # Persisting can create/refresh script scenes, so re-read the scene
+        # overview before rebuilding the lane labels and height.
+        self._load_scene_ranges()
         self._rebuild_track_buttons()
+        self._fit_timeline_height()
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         # Leaving the editor: persist pending edits before the page hides.
@@ -724,6 +771,205 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
         except Exception:
             # Sync must never break timeline persistence.
             pass
+
+    # ------------------------------------------------------- scene overview
+    def _load_scene_ranges(self) -> None:
+        """Show scenes from this project's linked script(s) above the tracks."""
+        if self.project_id is None:
+            self.timeline.set_scene_ranges([])
+            self._set_scene_overview_text(0)
+            return
+        ranges: list[dict] = []
+        for script in database.list_scripts_for_project(self.project_id):
+            for row in database.list_script_scenes(script["id"]):
+                data = database.script_scene_data(row)
+                try:
+                    start = float(data.get("start") or 0.0)
+                    end = float(data.get("end") or 0.0)
+                except (TypeError, ValueError):
+                    start, end = 0.0, 0.0
+                ranges.append(
+                    {
+                        "id": int(row["id"]),
+                        "name": row["name"],
+                        "start": start,
+                        "end": end,
+                    }
+                )
+        self.timeline.set_scene_ranges(ranges)
+        self._set_scene_overview_text(
+            len(ranges), self._count_overlapping_scenes(ranges)
+        )
+
+    @staticmethod
+    def _count_overlapping_scenes(ranges: list[dict]) -> int:
+        """How many scenes start before the previous scene has ended."""
+        overlaps = 0
+        last_end: float | None = None
+        for scene in sorted(ranges, key=lambda item: item["start"]):
+            start = float(scene["start"])
+            end = float(scene["end"])
+            if last_end is not None and start < last_end - 1e-6:
+                overlaps += 1
+            last_end = end if last_end is None else max(last_end, end)
+        return overlaps
+
+    @staticmethod
+    def _find_scene_slot(
+        ranges: list[dict], desired_start: float, duration: float
+    ) -> float:
+        """Earliest start >= desired_start where a new scene fits."""
+        candidate = max(0.0, float(desired_start))
+        ordered = sorted(
+            (float(scene["start"]), float(scene["end"]))
+            for scene in ranges
+        )
+        moved = True
+        while moved:
+            moved = False
+            for start, end in ordered:
+                if (
+                    candidate < end - 1e-6
+                    and candidate + duration > start + 1e-6
+                ):
+                    candidate = end
+                    moved = True
+                    break
+        return candidate
+
+    def _set_scene_overview_text(self, count: int, overlaps: int = 0) -> None:
+        label = getattr(self, "_scene_overview_label", None)
+        if label is None:
+            return
+        if not count:
+            label.setText(
+                "🎬 No linked script scenes yet — create scenes in the Script screen"
+            )
+        elif overlaps:
+            label.setText(
+                f"⚠ {count} script scenes · {overlaps} overlap(s) — drag "
+                "blocks apart; scenes must not overlap"
+            )
+        else:
+            label.setText(
+                f"🎬 {count} script scene(s) · drag to move · "
+                "drag edges to stretch"
+            )
+
+    def _ensure_linked_script(self):
+        """Return this project's script, creating one when none is linked."""
+        if self.project_id is None:
+            return None
+        scripts = database.list_scripts_for_project(self.project_id)
+        if scripts:
+            return scripts[0]
+        project = database.get_project(self.project_id)
+        base = f"{(project['name'] if project else 'Project')} Script"
+        name = base
+        suffix = 2
+        while suffix < 1000:
+            try:
+                return database.create_script(name, self.project_id)
+            except ValueError:
+                name = f"{base} {suffix}"
+                suffix += 1
+        return None
+
+    def _on_add_scene_from_timeline(self) -> None:
+        """Add a script scene from the Project Editor timeline header."""
+        if self.project_id is None:
+            self.status_label.setText("No project loaded.")
+            return
+        script = self._ensure_linked_script()
+        if script is None:
+            QMessageBox.warning(
+                self, "Add Scene", "Could not create a linked script."
+            )
+            return
+        existing = database.list_script_scenes(script["id"])
+        names = {row["name"] for row in existing}
+        number = len(existing) + 1
+        default_name = f"Scene {number}"
+        while default_name in names:
+            number += 1
+            default_name = f"Scene {number}"
+        name, ok = QInputDialog.getText(
+            self, "Add Scene", "Scene name:", text=default_name
+        )
+        if not ok:
+            return
+        name = name.strip()
+        if not name:
+            QMessageBox.warning(self, "Add Scene", "Enter the scene name.")
+            return
+
+        # Place at the playhead when there is room, otherwise slide to the
+        # next free gap so the new scene never overlaps an existing one.
+        existing_ranges: list[dict] = []
+        for row in existing:
+            data = database.script_scene_data(row)
+            try:
+                scene_start = float(data.get("start") or 0.0)
+                scene_end = float(data.get("end") or scene_start)
+            except (TypeError, ValueError):
+                continue
+            existing_ranges.append(
+                {"start": scene_start, "end": scene_end}
+            )
+        start = self._find_scene_slot(
+            existing_ranges,
+            float(self.timeline.playhead),
+            float(DEFAULT_SCENE_SEC),
+        )
+        end = start + float(DEFAULT_SCENE_SEC)
+        data = {
+            "name": name,
+            "description": "Added from project timeline",
+            "start": start,
+            "end": end,
+            "character": [],
+            "backgoundId": [],
+        }
+        try:
+            entry = database.create_script_scene(script["id"], name, data)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Add Scene", str(exc))
+            return
+        playhead = float(self.timeline.playhead)
+        self._persist_timer.stop()
+        self._persist_dirty = False
+        self.load(self.project_id)
+        self.timeline.selected_scene_id = int(entry["id"])
+        self.timeline.update()
+        self._on_seek(playhead)
+        self.status_label.setText(
+            f"Scene '{name}' added at {start:.1f}s → {end:.1f}s."
+        )
+
+    def _on_scene_range_changed(
+        self, scene_id, start: float, end: float
+    ) -> None:
+        """Persist a scene block dragged on the overview lane."""
+        if scene_id is None or self.project_id is None:
+            return
+        # Flush unrelated clip edits first so the reload below cannot lose
+        # them, then move the scene range and its clips together.
+        self._flush_deferred()
+        try:
+            from screens.script.project_sync import move_script_scene
+
+            move_script_scene(int(scene_id), float(start), float(end))
+        except Exception as exc:  # never break timeline editing
+            self.status_label.setText(f"Could not move scene: {exc}")
+            return
+        playhead = float(self.timeline.playhead)
+        self._persist_timer.stop()
+        self._persist_dirty = False
+        self.load(self.project_id)
+        self._on_seek(playhead)
+        self.status_label.setText(
+            f"Scene moved to {float(start):.1f}s → {float(end):.1f}s."
+        )
 
     def _on_remove_selected(self) -> None:
         if self.timeline.remove_selected():
@@ -1566,8 +1812,10 @@ class ProjectEditorPage(AudioEditorMixin, PreviewEditorMixin, QWidget):
                     speed_mul = getattr(src_clip, "anim_speed", 1.0) if src_clip is not None else 1.0
                     render_scale = min(1.0, max(0.3, (char_h * 1.5) / 2048.0))
                     tick = int(t_now * 30.0)  # 33ms frame bucket
+                    anim_id = anim["id"] if "id" in anim.keys() else id(anim)
+                    anim_speed = anim["speed"] if "speed" in anim.keys() and anim["speed"] is not None else 1.0
                     anim_key = (
-                        "anim", cid, anim.get("id"), round(float(anim["speed"]), 3),
+                        "anim", cid, anim_id, round(float(anim_speed), 3),
                         round(float(speed_mul), 3), tick, char_h,
                     )
                     try:

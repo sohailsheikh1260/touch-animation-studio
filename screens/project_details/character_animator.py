@@ -579,14 +579,20 @@ def _ik_frame_pose(anim, t_seconds: float, speed_mul: float):
     rules. Non-IK animation rows resolve to (None, None) - callers fall back
     to the procedural walk-cycle renderer.
     """
-    if not isinstance(anim, dict) or "payload" not in anim:
+    if anim is None:
         return None, None
     try:
-        payload = (
-            json.loads(anim["payload"])
-            if isinstance(anim.get("payload"), str)
-            else (anim.get("payload") or {})
-        )
+        has_payload = "payload" in anim.keys() if hasattr(anim, "keys") else ("payload" in anim)
+    except Exception:
+        has_payload = False
+    if not has_payload:
+        return None, None
+    try:
+        raw_payload = anim["payload"]
+    except Exception:
+        raw_payload = None
+    try:
+        payload = json.loads(raw_payload) if isinstance(raw_payload, str) else (raw_payload or {})
     except (ValueError, TypeError):
         payload = {}
     kfs = payload.get("keyframes") if isinstance(payload, dict) else None
@@ -990,6 +996,9 @@ def _paint_skeleton(
 
     t = t_seconds * (speed * 30.0 * max(0.05, speed_mul))
     bob = bob_amt * abs(math.sin(t * bob_freq))
+
+    # IK keyframe animations sample by real timeline seconds (same as Animation tab clock).
+    t_ik = float(t_seconds)
 
     scale = min(1.0, max(0.05, float(render_scale)))
     canvas = QImage(
