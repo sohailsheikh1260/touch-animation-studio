@@ -1186,10 +1186,14 @@ class SkeletonPage(QWidget):
 
         for bone in self._bones:
             parent_name = bone["parent_name"]
-            if parent_name and parent_name in bone_positions:
-                x1, y1 = bone_positions[parent_name]
-                x2, y2 = bone_positions[bone["bone_name"]]
-                p.drawLine(int(x1), int(y1), int(x2), int(y2))
+            if not parent_name or parent_name not in bone_positions:
+                continue
+            bone_name = bone["bone_name"]
+            if bone_name not in bone_positions:
+                continue
+            x1, y1 = bone_positions[parent_name]
+            x2, y2 = bone_positions[bone_name]
+            p.drawLine(int(x1), int(y1), int(x2), int(y2))
 
     def _draw_joints(self, p: QPainter, bone_positions: dict) -> None:
         """Draw joints (highlight hovered/dragged one) and bone names."""
@@ -1258,27 +1262,48 @@ class SkeletonPage(QWidget):
 
         sorted_bones = sorted(self._bones, key=lambda b: b["z_order"])
 
-        for bone in sorted_bones:
+        # Build positions in parent-first order. z_order is not guaranteed to
+        # be parent-first for all blueprints, so resolve missing parents first.
+        pending = [b for b in sorted_bones if b["bone_name"] not in positions]
+        guard = 0
+        while pending and guard < len(self._bones) + 5:
+            guard += 1
+            next_pending = []
+            progressed = False
+            for bone in pending:
+                name = bone["bone_name"]
+                if name in positions:
+                    progressed = True
+                    continue
+                parent_name = bone["parent_name"]
+                if parent_name and parent_name in positions:
+                    px, py = positions[parent_name]
+                    angle_deg = bone["angle"]
+                    x_off, y_off = self._effective_offsets(bone)
+                    angle_rad = math.radians(angle_deg)
+                    length = bone["length"]
+                    child_x = px + x_off + math.sin(angle_rad) * length
+                    child_y = py + y_off + math.cos(angle_rad) * length
+                    positions[name] = (child_x, child_y)
+                    progressed = True
+                elif not parent_name:
+                    rx_off, ry_off = self._effective_offsets(bone)
+                    positions[name] = (root_x + rx_off, root_y + ry_off)
+                    progressed = True
+                else:
+                    next_pending.append(bone)
+            pending = next_pending
+            if not progressed:
+                break
+
+        # Fallback: place any unresolved/orphan bones at root offset so drawing
+        # never crashes on malformed/partial hierarchies.
+        for bone in pending:
             name = bone["bone_name"]
             if name in positions:
                 continue
-
-            parent_name = bone["parent_name"]
-            if parent_name and parent_name in positions:
-                px, py = positions[parent_name]
-                angle_deg = bone["angle"]
-                x_off, y_off = self._effective_offsets(bone)
-
-                angle_rad = math.radians(angle_deg)
-                length = bone["length"]
-
-                child_x = px + x_off + math.sin(angle_rad) * length
-                child_y = py + y_off + math.cos(angle_rad) * length
-
-                positions[name] = (child_x, child_y)
-            elif not parent_name:
-                rx_off, ry_off = self._effective_offsets(bone)
-                positions[name] = (root_x + rx_off, root_y + ry_off)
+            x_off, y_off = self._effective_offsets(bone)
+            positions[name] = (root_x + x_off, root_y + y_off)
 
         return positions
 

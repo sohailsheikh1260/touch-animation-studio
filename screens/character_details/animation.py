@@ -243,7 +243,7 @@ class IKCanvas(QLabel):
         self.setCursor(Qt.OpenHandCursor)
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(500, 500)
-        self.setStyleSheet(f"background-color: {BG}; border-radius: 8px;")
+        self.setStyleSheet("background-color: #ffffff; border-radius: 8px;")
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self._page._on_canvas_press(event.position(), event.button())
@@ -304,7 +304,7 @@ class AnimationPage(QWidget):
         self._eff_target: dict[str, tuple[float, float]] = {}
         self._root_offset: tuple[float, float] = (0.0, 0.0)   # torso drag offset
         self._root_offset_target: tuple[float, float] = (0.0, 0.0)
-        self._smoothness = 65  # 0 = instant, 100 = very smooth
+        self._smoothness = 15  # 0 = instant, 100 = very smooth
 
         # Preview background (user-provided image)
         self._bg_pixmap = QPixmap(str(ANIMATION_BG_IMAGE))
@@ -663,11 +663,18 @@ class AnimationPage(QWidget):
         gen_row = QHBoxLayout()
         gen_row.setSpacing(6)
         self.add_kf_btn = QPushButton("📷 Add Keyframe")
-        self.add_kf_btn.setToolTip("Capture the current canvas pose as a keyframe")
+        self.add_kf_btn.setToolTip("Capture the current canvas pose as a keyframe (time auto-advances)")
         self.add_kf_btn.setCursor(Qt.PointingHandCursor)
         self.add_kf_btn.setStyleSheet(TOGGLE_STYLE)
         self.add_kf_btn.clicked.connect(self._on_add_keyframe)
         gen_row.addWidget(self.add_kf_btn, 1)
+
+        self.auto_kf_btn = QPushButton("⚡ Auto Pose")
+        self.auto_kf_btn.setToolTip("Generate starter keyframes for the selected animation type")
+        self.auto_kf_btn.setCursor(Qt.PointingHandCursor)
+        self.auto_kf_btn.setStyleSheet(TOGGLE_STYLE)
+        self.auto_kf_btn.clicked.connect(self._on_generate_keyframes)
+        gen_row.addWidget(self.auto_kf_btn)
         layout.addLayout(gen_row)
 
         self.kf_scroll = QScrollArea()
@@ -949,15 +956,49 @@ class AnimationPage(QWidget):
         """Chain to drive when the user grabs a body-part image on `bone_name`."""
         if bone_name is None:
             return None
+        # Prefer the most specific chain (end/segment match) over pivot match.
+        pivot_match: IKChain | None = None
         for chain in self._chains:
             if not chain.draggable:
                 continue
             if chain.end == bone_name or chain.seg_a == bone_name or chain.seg_b == bone_name:
                 return chain
-            # Grabbing an image on the pivot (e.g. the upper-arm image on the
-            # shoulder) also poses the chain.
-            if chain.pivot == bone_name:
-                return chain
+            if chain.pivot == bone_name and pivot_match is None:
+                pivot_match = chain
+        if pivot_match is not None:
+            return pivot_match
+
+        # Walk up the skeleton: grabbing a parent bone should drive the nearest
+        # child chain that includes that ancestor.
+        cur = self._bone_map.get(bone_name)
+        seen = set()
+        while cur is not None and cur.get("parent_name"):
+            parent = cur.get("parent_name")
+            if parent in seen:
+                break
+            seen.add(parent)
+            for chain in self._chains:
+                if not chain.draggable:
+                    continue
+                if parent == chain.pivot or parent == chain.seg_a or parent == chain.seg_b:
+                    return chain
+            cur = self._bone_map.get(parent)
+
+        # Walk down from the selected bone: useful for shoulder/upper bones that
+        # sit above the arm chain pivot in hierarchy.
+        stack = list((self._children or {}).get(bone_name, []))
+        seen_down = set()
+        while stack:
+            child = stack.pop(0)
+            if child in seen_down:
+                continue
+            seen_down.add(child)
+            for chain in self._chains:
+                if not chain.draggable:
+                    continue
+                if child == chain.end or child == chain.seg_a or child == chain.seg_b or child == chain.pivot:
+                    return chain
+            stack.extend((self._children or {}).get(child, []))
         return None
 
     # ============================================================ Kinematics
@@ -1097,12 +1138,13 @@ class AnimationPage(QWidget):
             playing = self._playing_kf is not None
 
         playback_active = playing and not self._drag_chain and not self._drag_root
+        dragging = self._drag_chain is not None or self._drag_root
 
         # Smooth the torso (root) drag offset.
         ro = self._root_offset
         rt = self._root_offset_target
-        if playback_active:
-            # Linear time sampling already done in _advance_playback; apply directly.
+        if playback_active or dragging:
+            # During playback/drag, apply directly for responsive posing.
             self._root_offset = rt
         else:
             k_root = self._smoothing_factor(dt, self._tau_ms() * 0.5)
@@ -1111,7 +1153,7 @@ class AnimationPage(QWidget):
                 ro[1] + (rt[1] - ro[1]) * k_root,
             )
 
-        k_eff = 1.0 if playback_active else self._smoothing_factor(dt, self._tau_ms())
+        k_eff = 1.0 if (playback_active or dragging) else self._smoothing_factor(dt, self._tau_ms())
 
         # Ensure FK positions are up-to-date before solving chains.
         self._positions, self._rots = self._forward_kinematics(self._deltas)
@@ -1142,13 +1184,13 @@ class AnimationPage(QWidget):
             if not playback_active:
                 settled = settled and math.hypot(tgt[0] - new_eff[0], tgt[1] - new_eff[1]) < 0.5
 
-        # Apply bone rotations. During playback follow sampled pose directly for
-        # consistent speed; during manual interaction keep smoothing.
-        k_delta = 1.0 if playback_active else self._smoothing_factor(dt, 70.0)
+        # Apply bone rotations. During playback/drag apply directly for responsiveness;
+        # otherwise keep smoothing for gentle settle.
+        k_delta = 1.0 if (playback_active or dragging) else self._smoothing_factor(dt, 70.0)
         for bone_name in set(self._deltas) | set(self._target_deltas):
             current = self._deltas.get(bone_name, 0.0)
             target_delta = self._target_deltas.get(bone_name, 0.0)
-            if playback_active:
+            if playback_active or dragging:
                 self._deltas[bone_name] = target_delta
             else:
                 new_val = current + (target_delta - current) * k_delta
@@ -1196,7 +1238,8 @@ class AnimationPage(QWidget):
 
     def _tau_ms(self) -> float:
         """Effector smoothing time constant from the smoothness slider."""
-        return 40.0 + (100.0 - self._smoothness) * 2.6
+        # Lower range = snappier drag response.
+        return 10.0 + (100.0 - self._smoothness) * 1.4
 
     def _smoothing_factor(self, dt_ms: float, tau_ms: float) -> float:
         """Exponential smoothing factor for a tick, with tau in ms."""
@@ -1230,24 +1273,10 @@ class AnimationPage(QWidget):
         cx, cy = pw // 2, ph // 2
 
         pm = QPixmap(pw, ph)
-        pm.fill(QColor(BG))
+        pm.fill(QColor("#ffffff"))
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
-
-        bg = getattr(self, "_bg_pixmap", None)
-        if bg is not None and not bg.isNull():
-            # Cover the canvas while preserving aspect ratio.
-            src = bg.rect()
-            dst_w, dst_h = pw, ph
-            if src.width() > 0 and src.height() > 0:
-                scale = max(dst_w / src.width(), dst_h / src.height())
-                sw = int(dst_w / scale)
-                sh = int(dst_h / scale)
-                sx = int((src.width() - sw) / 2)
-                sy = int((src.height() - sh) / 2)
-                painter.drawPixmap(0, 0, dst_w, dst_h, bg, sx, sy, sw, sh)
-        # If image missing, solid BG remains as fallback.
 
         self._positions, self._rots = self._forward_kinematics(self._deltas)
         rox, roy = self._root_offset
@@ -1261,7 +1290,7 @@ class AnimationPage(QWidget):
         painter.save()
         grid = 64
         minor_pen = painter.pen()
-        minor_pen.setColor(QColor(148, 163, 184, 35))
+        minor_pen.setColor(QColor(148, 163, 184, 60))
         minor_pen.setWidth(1)
         minor_pen.setStyle(Qt.SolidLine)
         painter.setPen(minor_pen)
@@ -1287,7 +1316,7 @@ class AnimationPage(QWidget):
             y += grid
 
         axis_pen = painter.pen()
-        axis_pen.setColor(QColor(226, 232, 240, 170))
+        axis_pen.setColor(QColor(100, 116, 139, 180))
         axis_pen.setWidth(2)
         axis_pen.setStyle(Qt.SolidLine)
         painter.setPen(axis_pen)
@@ -1310,11 +1339,11 @@ class AnimationPage(QWidget):
         font.setPointSize(9)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(248, 113, 113, 220))  # X label
+        painter.setPen(QColor(220, 38, 38, 220))  # X label
         painter.drawText(pw - 18, max(14, oy - 6), "X")
-        painter.setPen(QColor(96, 165, 250, 220))   # Y label
+        painter.setPen(QColor(37, 99, 235, 220))   # Y label
         painter.drawText(min(pw - 14, ox + 6), ph - 8, "Y")
-        painter.setPen(QColor(226, 232, 240, 180))
+        painter.setPen(QColor(71, 85, 105, 200))
         painter.drawText(ox + 6, max(14, oy - 6), "0")
         painter.restore()
 
@@ -1447,7 +1476,7 @@ class AnimationPage(QWidget):
             return
         _, _, _, _, scale, ox, oy = self._view_params()
         out = QPixmap(cw, ch)
-        out.fill(QColor(BG))
+        out.fill(QColor("#ffffff"))
         p = QPainter(out)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawPixmap(
@@ -1503,6 +1532,49 @@ class AnimationPage(QWidget):
         self._needs_frames = True
         self._update_timer_running()
 
+    def _apply_drag_immediate(self) -> None:
+        """Solve/apply current drag target immediately (no timer wait) to avoid lag."""
+        if not self._bones:
+            return
+        # Apply root offset directly during drag.
+        self._root_offset = self._root_offset_target
+
+        # Ensure FK is current before solving.
+        self._positions, self._rots = self._forward_kinematics(self._deltas)
+
+        # Start from manual/keyed non-chain deltas.
+        self._target_deltas = dict(self._manual_deltas)
+
+        for chain in self._chains:
+            if not chain.draggable:
+                continue
+            tgt = self._eff_target.get(chain.end)
+            if tgt is None:
+                continue
+            cur = self._eff.get(chain.end, tgt)
+            # Active dragged chain follows cursor exactly; others hold current target.
+            new_eff = tgt if (self._drag_chain is chain) else cur
+            self._eff[chain.end] = new_eff
+            solution = self._solve_chain(chain, new_eff, tgt)
+            self._target_deltas.update(solution)
+
+        # Apply solved deltas immediately.
+        for bone_name in set(self._deltas) | set(self._target_deltas):
+            self._deltas[bone_name] = self._target_deltas.get(bone_name, 0.0)
+
+        # Keep FK cache in sync for hit-testing/render.
+        self._positions, self._rots = self._forward_kinematics(self._deltas)
+        # Sync effector cache for active chain to solved end position.
+        if self._drag_chain is not None:
+            end = self._drag_chain.end
+            pos = self._positions.get(end)
+            if pos is not None:
+                self._eff[end] = pos
+
+        self._needs_frames = False
+        self._update_timer_running()
+        self._refresh_preview()
+
     def _on_canvas_press(self, wpos, button=Qt.LeftButton) -> None:
         if button != Qt.LeftButton or not self._bones:
             self._start_pan(wpos)
@@ -1515,6 +1587,8 @@ class AnimationPage(QWidget):
         sx, sy = self._root_shift
         lx = mouse_world[0] - cx - sx - rox
         ly = mouse_world[1] - cy - sy - roy
+
+        root_locked = self._root_name in self._locked_bones
 
         # 1) IK end joints (hands, feet, head).
         radius = 18.0 / scale
@@ -1535,28 +1609,99 @@ class AnimationPage(QWidget):
             self._start_chain_drag(best_chain)
             return
 
-        # 2) The torso root joint moves the whole character.
-        root_locked = self._root_name in self._locked_bones
-        root_pos = self._positions.get(self._root_name)
-        if not root_locked and root_pos is not None:
-            dx, dy = lx - root_pos[0], ly - root_pos[1]
-            if dx * dx + dy * dy <= radius * radius:
-                self._start_root_drag(mouse_world)
-                return
-
-        # 3) Body part images map onto their bones' chains.
+        # 2) Body part images map onto their bones' chains.
+        # Prefer limb/chain drag over root drag so upper-arm/upper-leg parts
+        # don't accidentally move the whole character.
         hit = self._hit_test_image(lx, ly, scale)
         if hit is not None:
             bone_name, _record = hit
-            if bone_name == self._root_name and not root_locked:
-                self._start_root_drag(mouse_world)
-                return
             chain = self._chain_for_bone(bone_name)
             if chain is not None:
                 self._start_chain_drag(chain)
                 return
+            # If a limb/body image was hit but no chain resolved, don't fall
+            # through to root-drag (prevents accidental whole-character move).
+            if bone_name != self._root_name:
+                # Prefer nearest arm/leg chain when shoulder/upper names are hit.
+                low = (bone_name or "").lower()
+                prefer_leg = any(k in low for k in ("leg", "thigh", "hip", "foot", "ankle", "toe"))
+                prefer_arm = any(k in low for k in ("arm", "shoulder", "hand", "wrist", "elbow"))
+                nearest = None
+                best = float("inf")
+                for ch in self._chains:
+                    if not ch.draggable:
+                        continue
+                    end_low = (ch.end or "").lower()
+                    is_leg = any(k in end_low for k in ("leg", "foot", "ankle", "toe"))
+                    is_arm = any(k in end_low for k in ("arm", "hand", "wrist"))
+                    if prefer_leg and not is_leg:
+                        continue
+                    if prefer_arm and not is_arm:
+                        continue
+                    pos = self._positions.get(ch.end)
+                    if pos is None:
+                        continue
+                    d2 = (lx - pos[0]) ** 2 + (ly - pos[1]) ** 2
+                    if d2 < best:
+                        best = d2
+                        nearest = ch
+                # Fallback to any nearest draggable chain.
+                if nearest is None:
+                    for ch in self._chains:
+                        if not ch.draggable:
+                            continue
+                        pos = self._positions.get(ch.end)
+                        if pos is None:
+                            continue
+                        d2 = (lx - pos[0]) ** 2 + (ly - pos[1]) ** 2
+                        if d2 < best:
+                            best = d2
+                            nearest = ch
+                if nearest is not None:
+                    self._start_chain_drag(nearest)
+                    return
+                self._start_pan(wpos)
+                return
+            if not root_locked:
+                self._start_root_drag(mouse_world)
+                return
 
-        # 4) Empty space pans the view.
+        # 3) Any bone joint hit (e.g. shoulder/upper arm/upper leg) -> drag its chain.
+        best_bone = None
+        best_bone_d2 = radius * radius
+        for bone in self._bones:
+            bname = bone.get("bone_name")
+            if not bname or bname == self._root_name:
+                continue
+            pos = self._positions.get(bname)
+            if pos is None:
+                continue
+            dx, dy = lx - pos[0], ly - pos[1]
+            d2 = dx * dx + dy * dy
+            if d2 < best_bone_d2:
+                best_bone_d2 = d2
+                best_bone = bname
+        if best_bone is not None:
+            chain = self._chain_for_bone(best_bone)
+            if chain is not None:
+                self._start_chain_drag(chain)
+                return
+            # No chain mapping; still allow selecting/highlighting via Bones tab behavior.
+            self._highlight_end = best_bone
+            self._refresh_chain_list()
+            self._refresh_preview()
+            return
+
+        # 4) The torso root joint moves the whole character (only when click is
+        # directly on the root joint and no image/chain claimed it).
+        root_pos = self._positions.get(self._root_name)
+        if not root_locked and root_pos is not None:
+            dx, dy = lx - root_pos[0], ly - root_pos[1]
+            if dx * dx + dy * dy <= (radius * 0.8) ** 2:
+                self._start_root_drag(mouse_world)
+                return
+
+        # 5) Empty space pans the view.
         self._start_pan(wpos)
 
     def _on_canvas_move(self, wpos) -> None:
@@ -1576,10 +1721,9 @@ class AnimationPage(QWidget):
         ly = mouse_world[1] - cy - sy - roy
 
         if self._drag_chain is not None:
-            # Target follows the cursor; IK runs in real time on the tick.
+            # Target follows the cursor; apply immediately for zero-lag drag.
             self._eff_target[self._drag_chain.end] = (lx, ly)
-            self._needs_frames = True
-            self._update_timer_running()
+            self._apply_drag_immediate()
             return
 
         if self._drag_root:
@@ -1589,8 +1733,7 @@ class AnimationPage(QWidget):
                 start[0] + (mouse_world[0] - sx),
                 start[1] + (mouse_world[1] - sy),
             )
-            self._needs_frames = True
-            self._update_timer_running()
+            self._apply_drag_immediate()
             return
 
         # Hover: highlight the nearest draggable IK joint.
@@ -2137,6 +2280,10 @@ class AnimationPage(QWidget):
         self._kf = [k for k in self._kf if abs(float(k["t"]) - t) > 1e-3]
         self._kf.append(self._capture_current_pose(t))
         self._refresh_kf_list()
+        # Auto-advance time to next slot to speed up keyframing.
+        step = 1.0 / max(1.0, float(self.fps_spin.value())) * 6.0
+        nxt = min(float(self.duration_spin.value()), t + step)
+        self.time_spin.setValue(round(nxt, 2))
         self._refresh_status(f"Keyframe captured at {t:.2f}s")
 
     def _on_preview_clicked(self) -> None:
